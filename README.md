@@ -26,9 +26,44 @@ deletes everything Git does not track, and there is no undo:
 TreeVault lists those files per worktree, ranked by how likely they are to matter, so you can decide what to
 save *before* a destructive cleanup.
 
-## Install (from source)
+## Install
 
-Requires [Rust](https://rustup.rs) (stable) and Git.
+TreeVault needs [Git](https://git-scm.com) on your `PATH`. It is **not** published to crates.io.
+
+### Option 1: pre-built binary (GitHub pre-release)
+
+Download from the [Releases page](https://github.com/artace23/treevault/releases):
+
+| Platform | Archive |
+|---|---|
+| Linux x86_64 | `treevault-v0.1.0-x86_64-unknown-linux-gnu.tar.gz` |
+| macOS Apple Silicon (arm64) | `treevault-v0.1.0-aarch64-apple-darwin.tar.gz` |
+| Windows x86_64 | `treevault-v0.1.0-x86_64-pc-windows-msvc.zip` |
+
+There is no Intel-Mac or Linux-arm64 build. Use Option 2 for those. The binaries are **not code-signed**:
+macOS Gatekeeper or Windows SmartScreen may warn on first run.
+
+**Verify the download** against the `SHA256SUMS` file from the same release. A matching checksum shows the file was
+not corrupted in transit; it does not prove who built it.
+
+```
+# Linux
+sha256sum --check --ignore-missing SHA256SUMS
+# macOS
+shasum -a 256 --check --ignore-missing SHA256SUMS
+```
+
+```
+# Windows (PowerShell): compare the output with the matching line in SHA256SUMS
+Get-FileHash .\treevault-v0.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+```
+
+Then extract the archive and put `treevault` (`treevault.exe` on Windows) on your `PATH`. Check it with
+`treevault --version`. On macOS, if the binary is blocked: `xattr -d com.apple.quarantine ./treevault`.
+
+### Option 2: build from source
+
+Requires [Rust](https://rustup.rs) (stable).
 
 ```
 git clone https://github.com/artace23/treevault.git
@@ -36,8 +71,7 @@ cd treevault
 cargo build --release
 ```
 
-The binary is `target/release/treevault` (`treevault.exe` on Windows). Optionally copy it onto your `PATH`.
-No packages or prebuilt binaries are published yet.
+The binary is `target/release/treevault` (`treevault.exe` on Windows).
 
 ## Usage
 

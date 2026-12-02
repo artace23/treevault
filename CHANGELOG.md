@@ -5,7 +5,9 @@ versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.1.0]: read-only scanner (unreleased)
+## [0.1.0]: read-only scanner (pre-release, 2026-12-02)
+
+> A read-only scanner. It does **not** back up, copy, encrypt or restore files yet.
 
 ### Added
 - `treevault scan`, `scan --all`, `scan --json`, `worktrees` (+ `--json`), `--help`, `--version`.
@@ -21,6 +23,9 @@ versioning follows [SemVer](https://semver.org/).
   env files, large generated directories, unusual names, nested repositories, submodules).
 - GitHub Actions CI workflow (format, Clippy, tests, release build) for Windows, macOS and Linux; passing on
   `windows-latest`, `ubuntu-latest` and `macos-latest`.
+
+- Release workflow: builds binaries for Linux x86_64, macOS arm64 and Windows x86_64 from a `v*` tag and
+  publishes a GitHub pre-release with a `SHA256SUMS` file. Not published to crates.io.
 
 ### Fixed
 - Clippy `needless_bool` error in the link/junction check on non-Windows targets.

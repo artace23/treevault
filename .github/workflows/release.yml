@@ -1,0 +1,117 @@
+name: Release
+
+# Runs only when a version tag is pushed. Builds binaries on native runners,
+# then publishes a GitHub *pre-release* with SHA-256 checksums.
+# It never publishes to crates.io.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            ext: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: zip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Tag must match the Cargo.toml version
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version v$version" >&2
+            exit 1
+          fi
+
+      - name: Test
+        run: cargo test --locked --all
+
+      - name: Build (release)
+        run: cargo build --locked --release
+
+      - name: Smoke-test the binary
+        shell: bash
+        run: |
+          bin=target/release/treevault
+          [ "${{ matrix.os }}" = "windows-latest" ] && bin=target/release/treevault.exe
+          out=$("$bin" --version)
+          echo "$out"
+          [ "$out" = "treevault ${GITHUB_REF_NAME#v}" ]
+
+      - name: Package
+        shell: bash
+        run: |
+          name="treevault-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          bin=treevault
+          [ "${{ matrix.os }}" = "windows-latest" ] && bin=treevault.exe
+          mkdir "$name"
+          cp "target/release/$bin" LICENSE README.md CHANGELOG.md "$name/"
+          if [ "${{ matrix.ext }}" = "zip" ]; then
+            powershell -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '$name.zip'"
+          else
+            tar -czf "$name.tar.gz" "$name"
+          fi
+          ls -l "$name.${{ matrix.ext }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: treevault-${{ matrix.target }}
+          path: treevault-*.${{ matrix.ext }}
+          if-no-files-found: error
+
+  publish:
+    name: publish pre-release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: treevault-*
+          merge-multiple: true
+
+      - name: Compute SHA-256 checksums
+        working-directory: dist
+        run: |
+          sha256sum treevault-* > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum --check SHA256SUMS
+
+      - name: Create GitHub pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="release-notes/${GITHUB_REF_NAME}.md"
+          test -f "$notes"
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --prerelease \
+            --title "TreeVault ${GITHUB_REF_NAME} (pre-release)" \
+            --notes-file "$notes"
