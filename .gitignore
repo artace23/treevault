@@ -1,0 +1,31 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+*.pdb
+
+# Local secrets and environment files (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite
+*.sqlite3
+*.db
+
+# Machine-specific configuration
+.claude/settings.local.json
+*.local.json
+.vscode/
+.idea/
+
+# Temporary and OS files
+*.tmp
+*.log
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini

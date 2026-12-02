@@ -1,0 +1,168 @@
+# TreeVault
+
+**Protect what Git doesn't track.**
+
+TreeVault is a Git-aware, local-first command-line tool that shows which **ignored and untracked files** you
+would permanently lose if you deleted a worktree or cleaned a repository: `.env` files, local SQLite databases,
+keys and certificates, untracked source, AI-generated plans.
+
+> **v0.1.0 is a read-only scanner.** It tells you what is at risk. It does **not** back up, copy, encrypt or
+> restore anything yet; those are planned (see the [roadmap](#roadmap)). It never modifies your files.
+
+No telemetry, no accounts, no network access. MIT licensed.
+
+## The problem
+
+Git protects what is committed. Deleting a worktree (`git worktree remove`) or running `git clean -fdx` also
+deletes everything Git does not track, and there is no undo:
+
+- secrets and local config (`.env`, `.env.local`, certificates)
+- local databases (`dev.sqlite3`)
+- source files you never committed
+- plans, notes and agent files (`docs/plans/*.md`, `.claude/`)
+
+TreeVault lists those files per worktree, ranked by how likely they are to matter, so you can decide what to
+save *before* a destructive cleanup.
+
+## Install (from source)
+
+Requires [Rust](https://rustup.rs) (stable) and Git.
+
+```
+git clone https://github.com/artace23/treevault.git
+cd treevault
+cargo build --release
+```
+
+The binary is `target/release/treevault` (`treevault.exe` on Windows). Optionally copy it onto your `PATH`.
+No packages or prebuilt binaries are published yet.
+
+## Usage
+
+```
+treevault scan                  # current worktree
+treevault scan --all            # every worktree of the repository
+treevault scan --json           # JSON only on stdout (for scripts)
+treevault scan --timeout 300    # allow up to 300 s (default 120; 0 = no limit)
+treevault scan --allow-broad-root   # scan a home directory / filesystem root anyway
+treevault worktrees [--json]    # list worktrees
+treevault --help | --version
+```
+
+### Example
+
+```
+$ treevault scan
+TreeVault v0.1.0 · read-only scan (current worktree)
+repository /home/dev/demo
+
+worktree /home/dev/demo [current, main]
+  branch main @ fa804ca
+
+  Tracked changes (1) — safe in Git only once committed
+    modified             src/app.ts
+
+  Untracked & ignored files (5) — not in Git history
+    HIGH    .env  secrets · ignored · 4 B
+    HIGH    dev.sqlite3  database · ignored · 4.0 KB
+    HIGH    docs/plans/auth.md  agent files · untracked · 7 B
+    HIGH    src/draft.ts  source · untracked · 10 B
+    MEDIUM  todo.txt  docs · untracked · 6 B
+
+  Generated directories — usually reproducible, but not guaranteed safe to delete
+    LOW     .next/  generated · ignored
+    LOW     node_modules/  generated · ignored
+
+Summary 4 high · 1 medium · 2 low · 1 tracked change(s) · 1 worktree(s)
+HIGH: secrets, keys, databases, untracked source, plans · MEDIUM: local config, docs, agent files, ignored source · LOW: everything else
+Ratings are heuristic (names and locations only); file contents are never read. Nothing was modified.
+```
+
+(This is real output from a disposable demo repository; paths shortened.)
+
+Colors are used only on an interactive terminal and are disabled by `NO_COLOR` or `TERM=dumb`. A one-line
+progress indicator is shown on stderr only when stderr is a terminal.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Scan completed |
+| 1 | Error (not a Git repo, Git missing, broad root refused, …). Nothing is printed to stdout |
+| 2 | Invalid usage |
+| 3 | Scan **incomplete** (unreadable paths, Git warnings, size/entry limits, or `--timeout`). Partial results are still printed, with `"complete": false` in JSON |
+| 130 | Cancelled with Ctrl+C. Partial results are printed and clearly marked |
+
+A scan is never reported as complete when anything was skipped.
+
+## Risk classification
+
+Ratings use **file names and locations only**. File contents are never read.
+
+| Rating | What it covers |
+|---|---|
+| **HIGH** | Likely secrets (`.env`, `.env.*`, `.npmrc`, `*.tfvars`, `.aws/`, `.ssh/`, …), private keys/keystores (`*.pem`, `*.key`, `*.p12`, `id_rsa`, …), local databases (`*.sqlite3`, `*.db`, …), untracked source files, implementation plans (`PLAN.md`, `docs/plans/`) and nested Git repositories |
+| **MEDIUM** | Local config (`*.local.*`, `docker-compose.override.yml`, …), coding-agent files (`CLAUDE.md`, `.claude/`, `.cursor/`), documentation and notes, certificates (`*.crt`), database sidecars (`-wal`, `-journal`), ignored source files |
+| **LOW** | Common generated directories (`node_modules`, `target`, `dist`, `.next`, `.venv`, `__pycache__`, …), editor settings, links, everything else |
+
+Generated directories are shown as a single entry and are not looked inside. They are usually reproducible, but
+**TreeVault does not guarantee they are safe to delete.** The rules live in
+[`src/classify.rs`](src/classify.rs); they are heuristics and can be wrong in both directions.
+
+## Safety guarantees (v0.1.0)
+
+- **Read-only.** Never deletes, moves, modifies or stashes files; never writes the Git index.
+- **Only read-only Git commands** (`rev-parse`, `config` (read), `worktree list`, `status`, `ls-files`), with optional
+  locks and the fsmonitor hook disabled. No hooks or repository scripts run.
+- **Repository-configured filter commands are never run.** `git status` would execute `filter.*.clean/smudge/process`
+  commands defined in a repository's config; TreeVault disables them (so files using such filters, e.g. Git LFS,
+  may appear modified).
+- **Contents are never read or printed.** Only names, sizes and locations are used.
+- **Symlinks and Windows junctions are never followed.**
+- **Bounded:** Git subprocesses are time-limited and output-capped; entries per worktree are capped.
+- **Broad roots refused:** scanning a home directory or filesystem root requires `--allow-broad-root`.
+- **No silent failures:** unreadable paths, Git warnings, limits, timeouts and Ctrl+C all mark the scan incomplete.
+- **Terminal-safe:** control characters in file names are escaped, so names cannot inject escape sequences.
+
+See [SECURITY.md](SECURITY.md) for the threat model.
+
+## Known limitations
+
+- Heuristics can miss sensitive files or flag harmless ones. Review the output yourself.
+- **Submodules are not scanned**, and uncommitted changes *inside* a submodule are not reported.
+- Contents of recognized generated directories are not inspected; other ignored directories are expanded up to
+  10,000 entries, then reported incomplete.
+- Enumerating huge untracked trees is limited by Git's own speed. In one real-world test (a Git repository at a
+  user's home directory) Git needed more than 60 s just to list untracked files, which is why broad roots are refused
+  by default and `--timeout` exists.
+- TreeVault trusts the repository's own `.git` directory like any Git command does (Git's `safe.directory` check stays
+  active). Do not run it on repositories you do not trust.
+- A directory could be swapped for a link between TreeVault's check and its read by someone with write access to the
+  repository; the effect is limited to listing names.
+- File names in output may themselves be sensitive.
+- Colors/progress on legacy Windows consoles are disabled unless a VT-capable terminal is detected.
+- **Platform verification:** developed and tested on Windows. macOS and Linux are covered by the CI workflow
+  (`.github/workflows/ci.yml`), but cross-platform behavior is **not yet verified**; that will be claimed only once
+  those jobs pass. Ctrl+C handling is covered by unit/integration tests of the cancellation path, not by an
+  automated end-to-end keypress test.
+
+## Roadmap
+
+| Milestone | Status |
+|---|---|
+| v0.1.0: read-only scanner (`scan`, `worktrees`, JSON) | **Implemented** |
+| v0.2.0: snapshot engine (selective backups, encrypted local vault, manifests, integrity verification) | Planned |
+| v0.3.0: recovery engine (restore previews, conflict detection, no overwrite by default) | Planned |
+| v0.4.0: safe cleanup (removal preview, confirmation, verified backup first) | Planned |
+| v0.5.0: developer integrations (Claude Code and other agents, optional hooks) | Planned |
+
+## Development
+
+```
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all
+cargo build --release
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and [CHANGELOG.md](CHANGELOG.md).
