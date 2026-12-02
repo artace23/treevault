@@ -308,6 +308,7 @@ fn non_utf8_path_is_flagged_lossy() {
 #[test]
 fn permission_errors_mark_scan_incomplete() {
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     struct Restore(PathBuf);
     impl Drop for Restore {
         fn drop(&mut self) {
