@@ -783,10 +783,16 @@ mod tests {
     #[test]
     fn windows_specific_names_are_rejected_on_windows() {
         for p in [
-            "con", "aux.txt", "dir/NUL", "COM1.log", "a:b", "x?y", "trail.", "trail ",
+            "con", "aux.txt", "dir/NUL", "COM1.log", "ab:c", "x?y", "trail.", "trail ",
         ] {
             assert_eq!(safe_components(p).is_err(), cfg!(windows), "{p:?}");
         }
+    }
+
+    #[test]
+    fn single_letter_colon_prefix_is_rejected_everywhere() {
+        // Looks like a Windows drive prefix (`a:`), so it is refused on every platform.
+        assert!(safe_components("a:b").is_err());
     }
 
     #[test]
