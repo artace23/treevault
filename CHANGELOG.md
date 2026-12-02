@@ -19,7 +19,12 @@ versioning follows [SemVer](https://semver.org/).
 - Incomplete-scan reporting (`complete: false`, `interrupted`, exit codes 3 and 130).
 - Integration tests using disposable repositories (Node/Next.js, Python, Rust, monorepo, worktrees, SQLite and
   env files, large generated directories, unusual names, nested repositories, submodules).
-- GitHub Actions CI workflow for Windows, macOS and Linux (not yet run on GitHub).
+- GitHub Actions CI workflow (format, Clippy, tests, release build) for Windows, macOS and Linux; passing on
+  `windows-latest`, `ubuntu-latest` and `macos-latest`.
+
+### Fixed
+- Clippy `needless_bool` error in the link/junction check on non-Windows targets.
+- Unix-only permission test failed to compile (missing `PathBuf` import).
 
 ### Security
 - Repository-configured Git filter commands are disabled for `git status`; submodules are not descended into.

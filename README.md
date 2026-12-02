@@ -1,5 +1,7 @@
 # TreeVault
 
+[![CI](https://github.com/artace23/treevault/actions/workflows/ci.yml/badge.svg)](https://github.com/artace23/treevault/actions/workflows/ci.yml)
+
 **Protect what Git doesn't track.**
 
 TreeVault is a Git-aware, local-first command-line tool that shows which **ignored and untracked files** you
@@ -141,10 +143,12 @@ See [SECURITY.md](SECURITY.md) for the threat model.
   repository; the effect is limited to listing names.
 - File names in output may themselves be sensitive.
 - Colors/progress on legacy Windows consoles are disabled unless a VT-capable terminal is detected.
-- **Platform verification:** developed and tested on Windows. macOS and Linux are covered by the CI workflow
-  (`.github/workflows/ci.yml`), but cross-platform behavior is **not yet verified**; that will be claimed only once
-  those jobs pass. Ctrl+C handling is covered by unit/integration tests of the cancellation path, not by an
-  automated end-to-end keypress test.
+- **Platform verification:** developed on Windows. The CI workflow (`.github/workflows/ci.yml`) runs formatting,
+  Clippy, the full test suite and a release build on `ubuntu-latest`, `macos-latest` and `windows-latest`, and all
+  three pass. That covers those runner images only; it is not a guarantee for every OS version, filesystem, shell or
+  Git version. Ctrl+C handling is covered by unit/integration tests of the cancellation path, not by an automated
+  end-to-end keypress test, and interactive terminal behavior (colors, progress line) has been checked manually
+  on Windows only.
 
 ## Roadmap
 
