@@ -14,6 +14,7 @@ use crate::output::vault_text::{self, VaultInitReport};
 use crate::output::{json, terminal};
 use crate::pathutil;
 use crate::scan::{self, ScanOptions};
+use crate::vault::restore::{self, RestoreOptions};
 use crate::vault::snapshot::{self, CreateOptions, VerifyReport};
 use crate::vault::{read_passphrase, resolve_vault_dir, Vault};
 
@@ -335,4 +336,36 @@ fn snapshot_verify(
         vault_text::render_verify(&reports, st)
     })?;
     Ok(if ok { 0 } else { EXIT_INTEGRITY })
+}
+
+// ---------------------------------------------------------------- restore
+
+/// Exit codes: 0 all restored or identical, 3 some files not restored, 4 integrity
+/// failure, 130 cancelled with Ctrl+C.
+pub fn restore(
+    id: &str,
+    vault_args: &VaultArgs,
+    pass: &PassphraseArgs,
+    opts: &RestoreOptions,
+    json_mode: bool,
+) -> Result<i32, Error> {
+    let vault = open_vault(vault_args)?;
+    let (sid, dir) = snapshot::resolve(&vault, id)?;
+    let identity = vault.unlock(&read_passphrase(pass.passphrase_file.as_deref(), false)?)?;
+    let ctx = interactive_context(0);
+    let result = restore::restore(&cwd()?, &sid, &dir, &identity, opts, &ctx);
+    ctx.progress.clear();
+    let report = result?;
+    emit(json_mode, &report, |st| {
+        vault_text::render_restore(&report, st)
+    })?;
+    Ok(if report.interrupted == Some(Interrupt::Cancelled) {
+        130
+    } else if report.corrupt > 0 {
+        EXIT_INTEGRITY
+    } else if report.ok {
+        0
+    } else {
+        3
+    })
 }

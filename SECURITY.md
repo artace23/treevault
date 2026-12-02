@@ -4,8 +4,8 @@
 - **v0.1.0 (released):** a read-only scanner. It does not copy, encrypt, restore, modify or delete files, makes no
   network connections, and contains no cryptography.
 - **v0.2.0 (in development on `main`, unreleased):** adds `vault` and `snapshot` commands that read the contents of
-  selected files and store them **encrypted** in a local vault. Still no network access. **Restoring files is not
-  implemented yet.** `scan` and `worktrees` still never read file contents.
+  selected files and store them **encrypted** in a local vault. Still no network access. `scan` and `worktrees` still never read file contents.
+- **v0.3.0 (in development on `main`, unreleased):** adds `restore`, which writes decrypted files back to disk.
 
 ## Threat model
 TreeVault is run by a developer on their own repositories. It must not damage those repositories, leak secrets
@@ -46,6 +46,24 @@ unrecoverable; there is no recovery mechanism.**
 | Vault location | Refused inside any scanned worktree. `identity.age`, the manifest and the encrypted blobs are created owner-only on Unix (the plain index is world-readable but holds no names); on Windows they inherit the permissions of the vault directory (a per-user directory by default). Existing vault files are never overwritten. |
 | Durability | The vault is on the same disk. Snapshots protect against destructive cleanup, **not against disk failure, theft, malware or deleting the vault.** Copy the vault folder elsewhere if that matters. |
 
+## Restore (v0.3.0, unreleased)
+
+`restore` writes data from the vault onto your disk, so it treats the snapshot as **untrusted input**: snapshots are
+encrypted to a public key without sender authentication, so someone with write access to the vault could forge a
+manifest.
+
+| Concern | Behavior |
+|---|---|
+| Path traversal | Every manifest path is validated: absolute paths, `..`/`.` components, empty components, drive prefixes, backslashes and control characters are refused (plus Windows-reserved names and characters on Windows). Blob names must be `NNNNNN.age` and listed in the index. |
+| Writes into `.git` | Any path component equal to `.git` (case-insensitive, also `.git.`/`git~1`) is refused, so a forged snapshot cannot plant `.git/config` or hooks that would later run commands. |
+| Symlink / junction escapes | Each parent directory is checked with `symlink_metadata` and must be a real directory; directories are created one level at a time; the final parent must canonicalize inside the destination root. The destination file itself must be absent or a regular file; directories, symlinks and special files are never replaced. |
+| Arbitrary write targets | In-place restore only targets worktrees of the repository you run it in, matched by path; a forged worktree path cannot redirect writes. `--to` is an explicit user choice. |
+| Overwriting | Never by default. Differing files are conflicts and left untouched. `--overwrite` is explicit, previewable with `--dry-run`, and applies only to regular files. New files use a no-clobber placement (hard link, falling back to `create_new`) so a file created concurrently is not replaced. |
+| Corrupt or tampered data | The manifest must match the index hash and decrypt (age authenticates). Each file is decrypted to a temporary file and its length and SHA-256 are compared with the manifest before it is placed; mismatches are reported as `corrupt` and never written. |
+| Plaintext on disk | A verified-but-not-yet-placed file exists briefly as `.treevault-restore-*.tmp` (owner-only on Unix) in the destination directory. A crash can leave one behind; it is safe to delete. |
+| Metadata | Permissions and timestamps are not recorded or restored. |
+| Residual risks | A directory could be swapped for a link between the check and the write by someone with write access to the destination (mitigated by the canonical containment check, not eliminated). Restoring a forged snapshot can still create *new, harmless-path* files with attacker-chosen content; review restored files, especially scripts and config. |
+
 ## Known limitations
 - Classification is heuristic and can miss sensitive files or flag harmless ones.
 - Files nested inside known generated directories (e.g. `node_modules`) are not inspected.
@@ -59,6 +77,5 @@ Please do not open a public issue for security problems. Use GitHub's private vu
 maintainer; no separate contact address has been established.
 
 ## Planned (not implemented)
-Restoring snapshots (v0.3.0) will add restore previews, conflict detection, path-traversal protection and a
-no-overwrite default; its threat model will be documented here before release. Authenticated snapshots (signing)
-are not planned yet and would be needed to resist a malicious vault writer.
+Safe cleanup (v0.4.0) and developer integrations (v0.5.0). Authenticated snapshots (signing) are not planned yet
+and would be needed to resist a malicious vault writer.

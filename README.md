@@ -11,9 +11,9 @@ keys and certificates, untracked source, AI-generated plans.
 > **Released: v0.1.0, a read-only scanner.** It tells you what is at risk; it does **not** back up, encrypt or
 > restore anything, and it never modifies your files.
 >
-> **In development on `main` (unreleased): v0.2.0 snapshot engine.** Encrypted local snapshots, listing and
-> integrity verification are implemented on `main` but not yet released. **Restoring files is not implemented yet
-> (planned for v0.3.0), so snapshots can be created and verified but not yet restored by TreeVault.**
+> **In development on `main` (unreleased): v0.2.0 snapshot engine and v0.3.0 restore engine.** Encrypted local
+> snapshots, integrity verification and a conflict-aware restore are implemented on `main` but not yet released.
+> Cleanup of worktrees (v0.4.0) is not implemented: TreeVault never deletes anything.
 
 No telemetry, no accounts, no network access. MIT licensed.
 
@@ -89,7 +89,7 @@ treevault worktrees [--json]    # list worktrees
 treevault --help | --version
 ```
 
-### Snapshots (unreleased, on `main`)
+### Snapshots and restore (unreleased, on `main`)
 
 ```
 treevault vault init                      # once: create the encrypted vault (asks for a passphrase)
@@ -100,6 +100,12 @@ treevault snapshot list                   # no passphrase needed
 treevault snapshot show latest            # decrypt and list contents (passphrase)
 treevault snapshot verify latest          # re-hash stored objects (no passphrase)
 treevault snapshot verify latest --deep   # decrypt everything and compare file hashes (passphrase)
+
+treevault restore latest --dry-run        # verify the snapshot and preview what would happen; writes nothing
+treevault restore latest                  # put files back into the repository's worktrees; never overwrites
+treevault restore latest --to ../recovered     # restore into a directory instead (works outside a repository)
+treevault restore latest --file .env --file docs/    # only some files (trailing / = a whole directory)
+treevault restore latest --overwrite      # replace differing files (preview with --dry-run first)
 ```
 
 **How it works.** `vault init` generates an [age](https://age-encryption.org) key pair; snapshots are encrypted to the
@@ -128,7 +134,28 @@ detect someone with write access to the vault (see [SECURITY.md](SECURITY.md)).
 **What it does not protect against.** The vault lives on the same disk: snapshots protect against destructive
 cleanup, **not against disk failure, theft or deletion of the vault**. Copy the vault folder elsewhere if that matters.
 
-Extra exit codes: `4` = integrity problems found by `snapshot verify`/`snapshot list`.
+### Restore
+
+`restore` puts files from a snapshot back on disk. It needs the passphrase.
+
+- **Destination.** By default files go back into the matching worktrees of the repository you are standing in. A deleted
+  worktree is never recreated for you: recreate it at the same path (`git worktree add`) and restore again. With
+  `--to <DIR>` files go into `<DIR>` (created if needed), directly if the snapshot has one worktree or `--worktree N`
+  is given, otherwise into `<DIR>/worktree-N/`. `--to` works outside any repository.
+- **No overwriting by default.** An identical file is skipped; a *different* file is reported as a **conflict** and
+  left untouched. `--overwrite` replaces differing regular files; directories, symlinks and special files at the
+  destination are never replaced. `--dry-run` shows the exact outcome for every file first.
+- **Integrity.** Each file is decrypted to a temporary file next to its destination, and its length and SHA-256 are
+  checked against the snapshot **before** it is placed; damaged or tampered data is reported as `corrupt` and never
+  written. Other files are still restored. If the index or manifest itself does not check out, nothing is restored.
+- **Path safety.** Snapshot contents are treated as untrusted: absolute paths, `..`, drive prefixes, backslashes and
+  anything inside a `.git` directory are refused, parent directories that are symlinks or junctions are never
+  followed, and the destination must resolve inside the target directory.
+- **Not restored:** permissions and timestamps (the snapshot does not record them). Restored files are owner-only on
+  Unix and inherit the directory's permissions on Windows. A crash can leave a `.treevault-restore-*.tmp` file next to
+  the destination; it is safe to delete.
+
+Extra exit codes: `4` = integrity problems (`snapshot verify`/`list`, or damaged data found by `restore`).
 
 ### Example
 
@@ -236,7 +263,7 @@ See [SECURITY.md](SECURITY.md) for the threat model.
 |---|---|
 | v0.1.0: read-only scanner (`scan`, `worktrees`, JSON) | **Implemented** |
 | v0.2.0: snapshot engine (selective backups, encrypted local vault, manifests, integrity verification) | **Implemented on `main`, unreleased** (no restore yet) |
-| v0.3.0: recovery engine (restore previews, conflict detection, no overwrite by default) | Planned |
+| v0.3.0: recovery engine (restore previews, conflict detection, no overwrite by default) | **Implemented on `main`, unreleased** |
 | v0.4.0: safe cleanup (removal preview, confirmation, verified backup first) | Planned |
 | v0.5.0: developer integrations (Claude Code and other agents, optional hooks) | Planned |
 

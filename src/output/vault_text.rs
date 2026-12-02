@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::model::Importance;
 use crate::output::terminal::{human_size, line, sanitize, Style};
+use crate::vault::restore::{RestoreReport, Status};
 use crate::vault::snapshot::{
     CreateReport, ListReport, Manifest, PlanReport, SkippedItem, VerifyReport,
 };
@@ -410,5 +411,134 @@ pub fn render_verify(reports: &[VerifyReport], st: &Style) -> String {
             ),
         );
     }
+    o
+}
+
+pub fn render_restore(r: &RestoreReport, st: &Style) -> String {
+    let mut o = String::new();
+    header(
+        &mut o,
+        st,
+        if r.dry_run {
+            "restore preview (verified; nothing written)"
+        } else {
+            "restore"
+        },
+    );
+    line(
+        &mut o,
+        &format!(
+            "{} {}",
+            st.dim("snapshot   "),
+            st.bold(&sanitize(&r.snapshot))
+        ),
+    );
+    line(
+        &mut o,
+        &format!("{} {}", st.dim("destination"), sanitize(&r.destination)),
+    );
+    if !r.snapshot_complete {
+        line(
+            &mut o,
+            &st.yellow("note: this snapshot was created INCOMPLETE; some files were never stored (see `snapshot show`)"),
+        );
+    }
+    line(&mut o, "");
+    for f in r.files.iter().take(ROW_LIMIT * 4) {
+        let (label, color): (&str, fn(&Style, &str) -> String) = match f.status {
+            Status::Restored => ("restored", Style::bold),
+            Status::Overwritten => ("overwrote", Style::yellow),
+            Status::Identical => ("identical", Style::dim),
+            Status::WouldRestore => ("would restore", Style::bold),
+            Status::WouldOverwrite => ("would overwrite", Style::yellow),
+            Status::Conflict => ("CONFLICT", Style::red),
+            Status::Blocked => ("BLOCKED", Style::red),
+            Status::Corrupt => ("CORRUPT", Style::red),
+            Status::Failed => ("FAILED", Style::red),
+            Status::NotAttempted => ("not attempted", Style::yellow),
+        };
+        let detail = f
+            .detail
+            .as_deref()
+            .map(|d| format!("  {}", st.dim(&sanitize(d))))
+            .unwrap_or_default();
+        let padded = format!("{label:<15}");
+        line(
+            &mut o,
+            &format!("  {}  {}{detail}", color(st, &padded), sanitize(&f.path)),
+        );
+    }
+    if r.files.len() > ROW_LIMIT * 4 {
+        line(
+            &mut o,
+            &format!(
+                "  ... and {} more (use --json)",
+                r.files.len() - ROW_LIMIT * 4
+            ),
+        );
+    }
+    line(&mut o, "");
+    let verb = if r.dry_run {
+        "would restore"
+    } else {
+        "restored"
+    };
+    let over = if r.dry_run {
+        "would overwrite"
+    } else {
+        "overwritten"
+    };
+    line(
+        &mut o,
+        &format!(
+            "{} {} {verb} · {} {over} · {} identical · {} conflict(s) · {} blocked · {} corrupt · {} failed",
+            st.bold("Summary"),
+            r.restored,
+            r.overwritten,
+            r.identical,
+            r.conflicts,
+            r.blocked,
+            r.corrupt,
+            r.failed
+        ),
+    );
+    if r.conflicts > 0 {
+        line(
+            &mut o,
+            &st.yellow(&format!(
+                "{} existing file(s) differ from the snapshot and were NOT touched. Compare them, then re-run with --overwrite (preview with --dry-run first) to replace them.",
+                r.conflicts
+            )),
+        );
+    }
+    if r.corrupt > 0 {
+        line(
+            &mut o,
+            &st.red("Some stored data failed its integrity check (damaged or tampered) and was NOT written (exit code 4)."),
+        );
+    }
+    if let Some(i) = r.interrupted {
+        line(
+            &mut o,
+            &st.red(&format!(
+                "INTERRUPTED: {}. Remaining files were not attempted.",
+                i.describe()
+            )),
+        );
+    }
+    if !r.dry_run {
+        if r.ok {
+            line(&mut o, &st.bold("RESTORE COMPLETE"));
+        } else {
+            line(
+                &mut o,
+                &st.red("RESTORE INCOMPLETE: see the files marked above (exit code 3)."),
+            );
+        }
+    }
+    line(
+        &mut o,
+        &st.dim("Permissions and timestamps are not restored. Every file was hash-checked against the snapshot before being placed."),
+    );
     o
 }

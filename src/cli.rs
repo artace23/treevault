@@ -68,6 +68,53 @@ Exit codes: 0 complete scan, 1 error, 2 usage error, 3 incomplete scan
         #[command(subcommand)]
         command: SnapshotCommand,
     },
+    /// Restore files from a snapshot (never overwrites unless you say so)
+    #[command(long_about = "\
+Restore files from a snapshot.
+
+By default files go back into the matching worktrees of the repository you are in (a
+worktree that was deleted must be recreated first, e.g. with `git worktree add`), or into
+the directory given with --to.
+
+Nothing is overwritten by default: a different existing file is reported as a conflict and
+left untouched; identical files are skipped. --overwrite replaces differing regular files
+(directories, symlinks and special files are never replaced). Use --dry-run first: it
+verifies the snapshot and shows exactly what would happen, writing nothing.
+
+Every file is decrypted to a temporary file, its SHA-256 is checked against the snapshot, and
+only then is it placed. Snapshot paths are validated: absolute paths, `..`, and anything
+under .git are refused. Permissions and timestamps are not restored in this version.
+
+Needs the vault passphrase.
+
+Exit codes: 0 everything restored or already identical, 1 error, 3 some files were not restored
+(conflict, blocked, failed), 4 integrity failure (damaged or tampered data), 130 Ctrl+C.")]
+    Restore {
+        /// Snapshot id, or `latest`
+        id: String,
+        /// Restore only this path (repeatable); end with `/` to restore a whole directory
+        #[arg(long = "file", value_name = "PATH")]
+        files: Vec<String>,
+        /// Restore only this worktree (index shown by `snapshot show`)
+        #[arg(long, value_name = "N")]
+        worktree: Option<usize>,
+        /// Restore into this directory instead of the repository's worktrees (created if needed)
+        #[arg(long, value_name = "DIR")]
+        to: Option<PathBuf>,
+        /// Replace existing regular files that differ from the snapshot
+        #[arg(long)]
+        overwrite: bool,
+        /// Verify and show what would be restored; write nothing
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        vault: VaultArgs,
+        #[command(flatten)]
+        pass: PassphraseArgs,
+        /// Print machine-readable JSON (and nothing else) to stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Where the vault lives.

@@ -15,6 +15,7 @@
 //! protects against destructive cleanup, NOT against disk failure.
 
 pub mod crypto;
+pub mod restore;
 pub mod snapshot;
 
 use std::fs::{self, OpenOptions};

@@ -27,6 +27,8 @@ pub enum Error {
     },
     /// A vault, key, passphrase or snapshot problem (message is user-facing).
     Vault(String),
+    /// Stored data failed an integrity check; nothing was restored from it.
+    Integrity(String),
     Internal(String),
 }
 
@@ -66,6 +68,7 @@ impl fmt::Display for Error {
             }
             Error::Io { context, source } => write!(f, "{context}: {source}"),
             Error::Vault(msg) => write!(f, "{msg}"),
+            Error::Integrity(msg) => write!(f, "integrity check failed: {msg}"),
             Error::Internal(msg) => write!(f, "internal error: {msg}"),
         }
     }

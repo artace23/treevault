@@ -14,9 +14,10 @@ Docs must separate implemented features from planned ones.
 - v0.1.0 (released, tag `v0.1.0`): read-only scanner: `scan`, `scan --all`, `scan --json`, `worktrees`.
 - v0.2.0 (IN DEVELOPMENT on `main`, not released; Cargo version still 0.1.0 until release): `vault init`, `snapshot
   create|list|show|verify` (`src/vault/`). **No restore yet** (v0.3.0).
-- Do NOT implement v0.3+ (restore, cleanup, integrations) without being asked.
+- v0.3.0 (IN DEVELOPMENT on `main`, not released): `restore` (`src/vault/restore.rs`).
+- Do NOT implement v0.4+ (safe cleanup, integrations) without being asked. TreeVault never deletes user data.
 
-Roadmap (planned, not implemented): v0.3 recovery engine, v0.4 safe cleanup, v0.5 developer integrations.
+Roadmap (planned, not implemented): v0.4 safe cleanup, v0.5 developer integrations.
 
 ## Mandatory safety rules (v0.1.0)
 - All repository operations are read-only. Never delete, move, modify or stash user files.
@@ -28,6 +29,10 @@ Roadmap (planned, not implemented): v0.3 recovery engine, v0.4 safe cleanup, v0.
   the vault's public key; the private key lives only in `identity.age`, encrypted by the passphrase. Never log or print
   passphrases, keys or file contents. Never overwrite vault files (`write_new` uses create_new). A snapshot is built in
   `.tmp-<id>`, verified by re-reading every object, then renamed; never report success before that passes.
+- Restore treats the decrypted manifest as UNTRUSTED (snapshots have no sender authentication). Keep every layer: path
+  validation (`safe_components`, no `.git`, no `..`), link-free parents, canonical containment, in-place restore only
+  into the current repository's worktrees, no overwrite without `--overwrite`, hash-check before placing. Never relax
+  one layer because another exists.
 - The vault must stay outside every scanned worktree. Skipped items must be listed and mark the snapshot INCOMPLETE.
 - Never follow symlinks or Windows junctions (`symlink_metadata` only; reparse-point attribute checked on Windows).
 - Never silently ignore errors: record an `Issue`, set `complete = false`, exit code 3.

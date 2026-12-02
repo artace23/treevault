@@ -264,7 +264,7 @@ fn same_file(a: &Metadata, b: &Metadata) -> bool {
     !is_link_like(b) && a.len() == b.len()
 }
 
-fn open_new_secret(path: &Path) -> std::io::Result<File> {
+pub(crate) fn open_new_secret(path: &Path) -> std::io::Result<File> {
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -710,7 +710,7 @@ pub struct VerifyReport {
     pub problems: Vec<String>,
 }
 
-fn valid_object_name(name: &str) -> bool {
+pub(crate) fn valid_object_name(name: &str) -> bool {
     if name == MANIFEST_FILE {
         return true;
     }

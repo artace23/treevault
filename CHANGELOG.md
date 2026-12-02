@@ -17,7 +17,17 @@ versioning follows [SemVer](https://semver.org/).
 - Passphrase from a hidden prompt, `--passphrase-file`, or `$TREEVAULT_PASSPHRASE`.
 - New dependencies: `age`, `sha2`, `getrandom`, `rpassword` (the unique crate count grows from 30 to about 155,
   mostly through `age`).
-- **Not included yet:** restoring files (planned for v0.3.0).
+
+### Added (v0.3.0 restore engine, in development)
+- `treevault restore <id|latest> [--file PATH]... [--worktree N] [--to DIR] [--overwrite] [--dry-run]`.
+- No overwriting by default: identical files are skipped, differing files are reported as conflicts and left
+  untouched; `--overwrite` replaces differing regular files only. `--dry-run` verifies and previews without writing.
+- Every file is decrypted to a temporary file and its length and SHA-256 are checked against the snapshot before it is
+  placed (no-clobber placement by default). Damaged data is reported as `corrupt` and never written (exit 4).
+- Snapshot contents are treated as untrusted: absolute paths, `..`, drive prefixes, backslashes and `.git` paths are
+  refused; symlinked or junctioned parents are never followed; in-place restore only targets worktrees of the current
+  repository. Forged-manifest, link and corruption tests included.
+- Not restored: permissions and timestamps. Cleanup of worktrees is not implemented.
 
 ### Fixed
 - Release packaging: the Windows `.zip` is now built with 7-Zip so entry names use forward slashes (v0.1.0's zip
