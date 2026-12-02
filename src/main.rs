@@ -19,6 +19,8 @@ fn run() -> i32 {
             timeout,
         } => commands::scan(all, json, allow_broad_root, timeout),
         Command::Worktrees { json } => commands::worktrees(json),
+        Command::Vault { command } => commands::vault(&command),
+        Command::Snapshot { command } => commands::snapshot(&command),
     };
     match result {
         Ok(code) => code,

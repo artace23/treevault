@@ -10,17 +10,25 @@ Safety over convenience. Evaluate every dependency before adding it (current: cl
 Do not claim features are unique without evidence. Never fabricate benchmarks, stars, or adoption numbers.
 Docs must separate implemented features from planned ones.
 
-## Current scope: v0.1.0 read-only scanner ONLY
-Commands: `scan`, `scan --all`, `scan --json`, `worktrees`, `--help`, `--version`.
-Do NOT implement v0.2+ (snapshots, encryption, restore, cleanup, integrations) without being asked.
+## Current scope
+- v0.1.0 (released, tag `v0.1.0`): read-only scanner: `scan`, `scan --all`, `scan --json`, `worktrees`.
+- v0.2.0 (IN DEVELOPMENT on `main`, not released; Cargo version still 0.1.0 until release): `vault init`, `snapshot
+  create|list|show|verify` (`src/vault/`). **No restore yet** (v0.3.0).
+- Do NOT implement v0.3+ (restore, cleanup, integrations) without being asked.
 
-Roadmap (planned, not implemented): v0.2 snapshot engine, v0.3 recovery engine, v0.4 safe cleanup, v0.5 developer integrations.
+Roadmap (planned, not implemented): v0.3 recovery engine, v0.4 safe cleanup, v0.5 developer integrations.
 
 ## Mandatory safety rules (v0.1.0)
 - All repository operations are read-only. Never delete, move, modify or stash user files.
 - Only run read-only Git commands (`rev-parse`, `worktree list`, `status`, `ls-files`), always via `git::run`, which sets
   `--no-optional-locks`, `core.fsmonitor=false`, `GIT_OPTIONAL_LOCKS=0`, and strips `GIT_DIR`-style env vars.
-- Never read or display file contents. Classification uses names/locations only.
+- `scan`/`worktrees` never read file contents (names/locations only). Only `snapshot create` reads contents, and only of
+  the files it stores: streamed, encrypted immediately, never printed, never written in plaintext anywhere.
+- Crypto: NEVER write cryptographic code. Use the `age` crate (and `sha2` for integrity only). Snapshots are encrypted to
+  the vault's public key; the private key lives only in `identity.age`, encrypted by the passphrase. Never log or print
+  passphrases, keys or file contents. Never overwrite vault files (`write_new` uses create_new). A snapshot is built in
+  `.tmp-<id>`, verified by re-reading every object, then renamed; never report success before that passes.
+- The vault must stay outside every scanned worktree. Skipped items must be listed and mark the snapshot INCOMPLETE.
 - Never follow symlinks or Windows junctions (`symlink_metadata` only; reparse-point attribute checked on Windows).
 - Never silently ignore errors: record an `Issue`, set `complete = false`, exit code 3.
 - Use NUL-delimited Git output. Handle non-UTF-8 paths (`path_lossy`), Unicode, spaces.
@@ -37,11 +45,11 @@ local snapshots protect against cleanup, not disk failure; document encryption l
 
 ## Architecture (src/)
 `cli` (clap) → `commands` → `scan` (orchestration) with `context` (cancel/deadline/limits/progress) → `git` (CLI wrapper/parsers), `discover` (fs walk, findings),
-`classify` (heuristics), `model` (serde types), `output::{terminal,json}`, `error`, `pathutil`.
+`classify` (heuristics), `vault` (vault, crypto wrappers, snapshots), `model` (serde types), `output::{terminal,json}`, `error`, `pathutil`.
 Keep it simple; no unnecessary abstractions; no `unsafe`.
 
 ## Exit codes
-0 ok · 1 error · 2 usage error (clap) · 3 scan incomplete (errors, Git warnings, limits, --timeout) · 130 Ctrl+C.
+0 ok · 1 error · 2 usage error (clap) · 3 scan/snapshot incomplete (errors, Git warnings, limits, --timeout, skipped items) · 4 integrity problems (`snapshot verify`/`list`) · 130 Ctrl+C.
 
 ## Testing
 Integration tests (`tests/scan.rs`) use disposable temp repos and isolate Git config/env, and set

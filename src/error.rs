@@ -25,6 +25,8 @@ pub enum Error {
         context: String,
         source: io::Error,
     },
+    /// A vault, key, passphrase or snapshot problem (message is user-facing).
+    Vault(String),
     Internal(String),
 }
 
@@ -63,6 +65,7 @@ impl fmt::Display for Error {
                 write!(f, "`git {command}` failed (exit {code}): {stderr}")
             }
             Error::Io { context, source } => write!(f, "{context}: {source}"),
+            Error::Vault(msg) => write!(f, "{msg}"),
             Error::Internal(msg) => write!(f, "internal error: {msg}"),
         }
     }

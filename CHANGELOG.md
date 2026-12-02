@@ -5,6 +5,20 @@ versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (v0.2.0 snapshot engine, in development)
+- `treevault vault init`: creates an encrypted local vault (age post-quantum hybrid key pair; the private key is
+  protected by a passphrase).
+- `treevault snapshot create [--all] [--min-importance] [--max-file-size] [--dry-run]`: encrypts selected ignored and
+  untracked files into the vault, then re-reads every written object and checks its SHA-256 before the snapshot is
+  made visible. Skipped items are listed and mark the snapshot INCOMPLETE (exit 3).
+- `treevault snapshot list` (no passphrase), `snapshot show` (passphrase), `snapshot verify [--deep] [--all]`
+  (exit 4 on integrity problems).
+- Vault location: `--vault`, `$TREEVAULT_HOME`, or a per-user data directory; refused inside any scanned worktree.
+- Passphrase from a hidden prompt, `--passphrase-file`, or `$TREEVAULT_PASSPHRASE`.
+- New dependencies: `age`, `sha2`, `getrandom`, `rpassword` (the unique crate count grows from 30 to about 155,
+  mostly through `age`).
+- **Not included yet:** restoring files (planned for v0.3.0).
+
 ### Fixed
 - Release packaging: the Windows `.zip` is now built with 7-Zip so entry names use forward slashes (v0.1.0's zip
   used backslashes, which made `unzip` on Linux/macOS print a warning; extraction still worked). The release

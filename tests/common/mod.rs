@@ -100,6 +100,66 @@ impl Fx {
         c.output().expect("treevault runs")
     }
 
+    /// Vault directory used by tests: a sibling of the repository (outside it).
+    pub fn vault(&self) -> PathBuf {
+        self.tmp.path().join("vault")
+    }
+
+    pub const PASSPHRASE: &'static str = "correct horse battery staple";
+
+    pub fn pass_file(&self) -> PathBuf {
+        let p = self.tmp.path().join("pass.txt");
+        if !p.exists() {
+            fs::write(&p, format!("{}\n", Self::PASSPHRASE)).unwrap();
+        }
+        p
+    }
+
+    /// Run treevault with `--vault <vault>` appended.
+    pub fn tv_vault(&self, dir: &Path, args: &[&str]) -> Output {
+        let vault = self.vault();
+        let mut a: Vec<&str> = args.to_vec();
+        a.extend(["--vault", vault.to_str().unwrap()]);
+        self.tv(dir, &a)
+    }
+
+    /// Run treevault with `--vault` and `--passphrase-file` appended.
+    pub fn tv_unlocked(&self, dir: &Path, args: &[&str]) -> Output {
+        let pass = self.pass_file();
+        let mut a: Vec<&str> = args.to_vec();
+        a.extend(["--passphrase-file", pass.to_str().unwrap()]);
+        self.tv_vault(dir, &a)
+    }
+
+    pub fn init_vault(&self) {
+        let o = self.tv_unlocked(&self.repo, &["vault", "init"]);
+        assert!(
+            o.status.success(),
+            "vault init failed: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+
+    /// Create a snapshot (JSON). Returns the process output and parsed JSON.
+    pub fn snapshot_create(&self, extra: &[&str]) -> (Output, Value) {
+        let mut a = vec!["snapshot", "create", "--json"];
+        a.extend_from_slice(extra);
+        let o = self.tv_vault(&self.repo, &a);
+        let v = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+        (o, v)
+    }
+
+    /// Path of the single snapshot directory in the vault.
+    pub fn only_snapshot_dir(&self) -> PathBuf {
+        let mut dirs: Vec<PathBuf> = fs::read_dir(self.vault().join("snapshots"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
+            .collect();
+        assert_eq!(dirs.len(), 1, "expected exactly one snapshot: {dirs:?}");
+        dirs.remove(0)
+    }
+
     pub fn scan_json(&self, dir: &Path, args: &[&str]) -> Value {
         let mut a = vec!["scan", "--json"];
         a.extend_from_slice(args);

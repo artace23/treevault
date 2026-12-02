@@ -1,4 +1,6 @@
-use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::context::DEFAULT_TIMEOUT_SECS;
 
@@ -52,6 +54,153 @@ Exit codes: 0 complete scan, 1 error, 2 usage error, 3 incomplete scan
     },
     /// List all worktrees of the current repository
     Worktrees {
+        /// Print machine-readable JSON (and nothing else) to stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage the local encrypted vault that holds snapshots
+    Vault {
+        #[command(subcommand)]
+        command: VaultCommand,
+    },
+    /// Create, list, inspect and verify encrypted snapshots of at-risk files
+    Snapshot {
+        #[command(subcommand)]
+        command: SnapshotCommand,
+    },
+}
+
+/// Where the vault lives.
+#[derive(Debug, Clone, Args)]
+pub struct VaultArgs {
+    /// Vault directory (default: $TREEVAULT_HOME, else a per-user data directory outside any repository)
+    #[arg(long, value_name = "DIR")]
+    pub vault: Option<PathBuf>,
+}
+
+/// How to obtain the vault passphrase (otherwise: $TREEVAULT_PASSPHRASE, then a hidden prompt).
+#[derive(Debug, Clone, Args)]
+pub struct PassphraseArgs {
+    /// Read the passphrase from the first line of this file
+    #[arg(long, value_name = "FILE")]
+    pub passphrase_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum VaultCommand {
+    /// Create a new vault: generates a key pair and protects the private key with a passphrase
+    #[command(long_about = "Create a new vault.
+
+A key pair is generated. Snapshots are encrypted to the PUBLIC key, so creating a
+snapshot never needs the passphrase. The private key is stored encrypted with your
+passphrase and is needed to read snapshots back (show, verify --deep, and later restore).
+
+If you lose the passphrase, snapshots can NOT be recovered. The vault lives on this
+disk: it protects against destructive cleanup, not against disk failure. Back up the
+vault folder elsewhere.")]
+    Init {
+        #[command(flatten)]
+        vault: VaultArgs,
+        #[command(flatten)]
+        pass: PassphraseArgs,
+        /// Print machine-readable JSON (and nothing else) to stdout
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum MinImportance {
+    High,
+    Medium,
+    Low,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SnapshotCommand {
+    /// Encrypt and store at-risk files in the vault, then verify what was written
+    #[command(
+        long_about = "Encrypt and store at-risk files in the vault, then verify what was written.
+
+Stores files (not directories) from the scan that are rated at least --min-importance
+(default: medium). Generated directories such as node_modules are never stored. Tracked
+changes are not stored (commit them with Git). Nested repositories, symlinks, junctions,
+over-size files and non-UTF-8 names are NOT stored and are listed explicitly; the
+snapshot is then marked INCOMPLETE.
+
+A snapshot is reported as created only after every written object was re-read and its
+SHA-256 matched. Use --dry-run to see the plan without touching the vault.
+
+Exit codes: 0 complete, 1 error, 3 incomplete snapshot, 130 cancelled with Ctrl+C."
+    )]
+    Create {
+        /// Include every worktree of the repository, not just the current one
+        #[arg(long)]
+        all: bool,
+        /// Lowest importance to include
+        #[arg(long, value_enum, default_value_t = MinImportance::Medium)]
+        min_importance: MinImportance,
+        /// Largest single file to store, in MiB
+        #[arg(long, value_name = "MIB", default_value_t = 256, value_parser = clap::value_parser!(u64).range(1..))]
+        max_file_size: u64,
+        /// Show what would be stored without reading files or touching the vault
+        #[arg(long)]
+        dry_run: bool,
+        /// Scan even if the repository root is your home directory or a filesystem root
+        #[arg(long)]
+        allow_broad_root: bool,
+        /// Stop scanning after this many seconds (0 = no limit); copying is not time-limited
+        #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_TIMEOUT_SECS)]
+        timeout: u64,
+        #[command(flatten)]
+        vault: VaultArgs,
+        /// Print machine-readable JSON (and nothing else) to stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// List snapshots (needs no passphrase)
+    List {
+        #[command(flatten)]
+        vault: VaultArgs,
+        /// Print machine-readable JSON (and nothing else) to stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Decrypt and show what a snapshot contains (needs the passphrase)
+    Show {
+        /// Snapshot id, or `latest`
+        id: String,
+        #[command(flatten)]
+        vault: VaultArgs,
+        #[command(flatten)]
+        pass: PassphraseArgs,
+        /// Print machine-readable JSON (and nothing else) to stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check snapshot integrity; --deep also decrypts and compares every file hash
+    #[command(long_about = "Check snapshot integrity.
+
+Without --deep: re-reads every stored object and compares its size and SHA-256 with the
+snapshot index (no passphrase needed). This detects corruption, not a malicious writer.
+With --deep: also decrypts the manifest and every file (needs the passphrase) and compares
+plaintext hashes.
+
+Exit codes: 0 ok, 1 error, 4 integrity problems found.")]
+    Verify {
+        /// Snapshot id, or `latest`
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        id: Option<String>,
+        /// Verify every snapshot in the vault
+        #[arg(long)]
+        all: bool,
+        /// Decrypt everything and compare plaintext hashes (needs the passphrase)
+        #[arg(long)]
+        deep: bool,
+        #[command(flatten)]
+        vault: VaultArgs,
+        #[command(flatten)]
+        pass: PassphraseArgs,
         /// Print machine-readable JSON (and nothing else) to stdout
         #[arg(long)]
         json: bool,

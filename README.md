@@ -8,8 +8,12 @@ TreeVault is a Git-aware, local-first command-line tool that shows which **ignor
 would permanently lose if you deleted a worktree or cleaned a repository: `.env` files, local SQLite databases,
 keys and certificates, untracked source, AI-generated plans.
 
-> **v0.1.0 is a read-only scanner.** It tells you what is at risk. It does **not** back up, copy, encrypt or
-> restore anything yet; those are planned (see the [roadmap](#roadmap)). It never modifies your files.
+> **Released: v0.1.0, a read-only scanner.** It tells you what is at risk; it does **not** back up, encrypt or
+> restore anything, and it never modifies your files.
+>
+> **In development on `main` (unreleased): v0.2.0 snapshot engine.** Encrypted local snapshots, listing and
+> integrity verification are implemented on `main` but not yet released. **Restoring files is not implemented yet
+> (planned for v0.3.0), so snapshots can be created and verified but not yet restored by TreeVault.**
 
 No telemetry, no accounts, no network access. MIT licensed.
 
@@ -85,6 +89,47 @@ treevault worktrees [--json]    # list worktrees
 treevault --help | --version
 ```
 
+### Snapshots (unreleased, on `main`)
+
+```
+treevault vault init                      # once: create the encrypted vault (asks for a passphrase)
+treevault snapshot create --dry-run       # preview what would be stored; reads nothing, writes nothing
+treevault snapshot create                 # encrypt + store HIGH/MEDIUM files, then verify what was written
+treevault snapshot create --all           # every worktree
+treevault snapshot list                   # no passphrase needed
+treevault snapshot show latest            # decrypt and list contents (passphrase)
+treevault snapshot verify latest          # re-hash stored objects (no passphrase)
+treevault snapshot verify latest --deep   # decrypt everything and compare file hashes (passphrase)
+```
+
+**How it works.** `vault init` generates an [age](https://age-encryption.org) key pair; snapshots are encrypted to the
+public key, so **creating a snapshot never needs the passphrase** and is safe to run right before a cleanup. The
+private key is stored encrypted with your passphrase and is needed to read snapshots back. TreeVault implements no
+cryptography itself; it uses the `age` library (see [SECURITY.md](SECURITY.md) for its beta status).
+
+**What is stored.** Files (not directories) rated at least `--min-importance` (default `medium`), streamed and encrypted
+one by one into `<vault>/snapshots/<id>/`. Generated directories (`node_modules`, `target`, ...) are never stored, and
+tracked changes are not stored (commit them with Git). Anything selected but **not** stored (nested repositories,
+symlinks, files over `--max-file-size`, non-UTF-8 names, unreadable files) is listed, and the snapshot is marked
+**INCOMPLETE** (exit code 3).
+
+**Vault location.** `--vault <DIR>`, else `$TREEVAULT_HOME`, else a per-user data directory (Windows
+`%LOCALAPPDATA%\TreeVault`, macOS `~/Library/Application Support/TreeVault`, Linux `~/.local/share/treevault`). The
+vault must be outside every repository being snapshotted; TreeVault refuses otherwise.
+
+**Passphrase input.** Hidden prompt, or `--passphrase-file <FILE>`, or `$TREEVAULT_PASSPHRASE` (environment variables are
+visible to other processes of your user). Minimum 12 characters. **If you lose the passphrase, snapshots cannot be
+recovered.**
+
+**Verification.** A snapshot is reported as created only after every written object was re-read and its SHA-256 matched
+the index. `verify` detects corruption; `--deep` also proves the data decrypts to the recorded file hashes. Neither can
+detect someone with write access to the vault (see [SECURITY.md](SECURITY.md)).
+
+**What it does not protect against.** The vault lives on the same disk: snapshots protect against destructive
+cleanup, **not against disk failure, theft or deletion of the vault**. Copy the vault folder elsewhere if that matters.
+
+Extra exit codes: `4` = integrity problems found by `snapshot verify`/`snapshot list`.
+
 ### Example
 
 ```
@@ -153,7 +198,8 @@ Generated directories are shown as a single entry and are not looked inside. The
 - **Repository-configured filter commands are never run.** `git status` would execute `filter.*.clean/smudge/process`
   commands defined in a repository's config; TreeVault disables them (so files using such filters, e.g. Git LFS,
   may appear modified).
-- **Contents are never read or printed.** Only names, sizes and locations are used.
+- **`scan` and `worktrees` never read file contents.** Only names, sizes and locations are used. (`snapshot create` reads the
+  contents of the files it stores, streams them straight into encryption, and never prints them.)
 - **Symlinks and Windows junctions are never followed.**
 - **Bounded:** Git subprocesses are time-limited and output-capped; entries per worktree are capped.
 - **Broad roots refused:** scanning a home directory or filesystem root requires `--allow-broad-root`.
@@ -189,7 +235,7 @@ See [SECURITY.md](SECURITY.md) for the threat model.
 | Milestone | Status |
 |---|---|
 | v0.1.0: read-only scanner (`scan`, `worktrees`, JSON) | **Implemented** |
-| v0.2.0: snapshot engine (selective backups, encrypted local vault, manifests, integrity verification) | Planned |
+| v0.2.0: snapshot engine (selective backups, encrypted local vault, manifests, integrity verification) | **Implemented on `main`, unreleased** (no restore yet) |
 | v0.3.0: recovery engine (restore previews, conflict detection, no overwrite by default) | Planned |
 | v0.4.0: safe cleanup (removal preview, confirmation, verified backup first) | Planned |
 | v0.5.0: developer integrations (Claude Code and other agents, optional hooks) | Planned |

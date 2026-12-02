@@ -15,3 +15,5 @@ pub mod model;
 pub mod output;
 pub mod pathutil;
 pub mod scan;
+pub mod timeutil;
+pub mod vault;
