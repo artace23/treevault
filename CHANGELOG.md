@@ -5,6 +5,11 @@ versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Release packaging: the Windows `.zip` is now built with 7-Zip so entry names use forward slashes (v0.1.0's zip
+  used backslashes, which made `unzip` on Linux/macOS print a warning; extraction still worked). The release
+  workflow now fails if any zip entry contains a backslash, and has a manual dry-run trigger that never publishes.
+
 ## [0.1.0]: read-only scanner (pre-release, 2026-12-02)
 
 > A read-only scanner. It does **not** back up, copy, encrypt or restore files yet.
