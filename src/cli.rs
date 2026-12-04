@@ -70,6 +70,51 @@ Exit codes: 0 complete scan, 1 error, 2 usage error, 3 incomplete scan
         #[command(subcommand)]
         command: SnapshotCommand,
     },
+    /// Preview which files a protected cleanup could remove (this version cannot delete)
+    #[command(
+        long_about = "Preview which files a protected cleanup could remove. THIS VERSION CANNOT DELETE ANYTHING.
+
+`clean` builds a cleanup plan: the exact untracked or ignored regular files that could be
+removed after a verified backup, each with its size, SHA-256 and file identity, plus every
+entry that would never be removed and why (tracked files, Git metadata, links, nested
+repositories, hard-linked files, files too large to back up, vault contents, ...). It reads
+file contents only to hash them; nothing is printed, written or changed.
+
+Without --file (or with --all) the plan covers every eligible file in the current worktree;
+--all-worktrees extends that to every worktree.
+Select files with --file (repeatable, paths relative to the worktree root; never directories).
+If Git's list of tracked files cannot be read completely, no file is eligible.
+
+Exit codes: 0 complete plan, 1 error, 3 incomplete plan (see the listed issues), 130 Ctrl+C."
+    )]
+    Clean {
+        /// Plan only this file (repeatable; a path relative to the worktree root)
+        #[arg(long = "file", value_name = "PATH", conflicts_with_all = ["all", "all_worktrees"])]
+        files: Vec<String>,
+        /// Plan every eligible file (the default for a preview)
+        #[arg(long)]
+        all: bool,
+        /// Plan every worktree of the repository, not just the current one
+        #[arg(long)]
+        all_worktrees: bool,
+        /// Preview only (the default, and the only mode in this version)
+        #[arg(long)]
+        dry_run: bool,
+        /// Largest single file that may be planned, in MiB (larger files could not be backed up)
+        #[arg(long, value_name = "MIB", default_value_t = 256, value_parser = clap::value_parser!(u64).range(1..))]
+        max_file_size: u64,
+        /// Plan even if the repository root is your home directory or a filesystem root
+        #[arg(long)]
+        allow_broad_root: bool,
+        /// Stop after this many seconds (0 = no limit)
+        #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_TIMEOUT_SECS)]
+        timeout: u64,
+        #[command(flatten)]
+        vault: VaultArgs,
+        /// Print machine-readable JSON (and nothing else) to stdout
+        #[arg(long)]
+        json: bool,
+    },
     /// Restore files from a snapshot (never replaces an existing file)
     #[command(long_about = "\
 Restore files from a snapshot.

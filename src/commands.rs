@@ -5,10 +5,12 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::clean::{self, CleanOptions, Selection};
 use crate::cli::{MinImportance, PassphraseArgs, SnapshotCommand, VaultArgs, VaultCommand};
 use crate::context::{Interrupt, Progress, ScanContext};
 use crate::error::Error;
 use crate::model::{Importance, WorktreesReport, SCHEMA_VERSION};
+use crate::output::clean_text;
 use crate::output::terminal::Style;
 use crate::output::vault_text::{self, VaultInitReport};
 use crate::output::{json, terminal};
@@ -371,4 +373,42 @@ pub fn restore(
     } else {
         3
     })
+}
+
+// ------------------------------------------------------------------ clean
+
+/// Preview a protected cleanup. Never deletes. Exit codes: 0 complete plan, 3 incomplete,
+/// 130 cancelled with Ctrl+C.
+pub fn clean(
+    files: Vec<String>,
+    all_worktrees: bool,
+    max_file_size_mib: u64,
+    allow_broad_root: bool,
+    timeout_secs: u64,
+    vault_args: &VaultArgs,
+    json_mode: bool,
+) -> Result<i32, Error> {
+    let ctx = interactive_context(timeout_secs);
+    let opts = CleanOptions {
+        selection: if files.is_empty() {
+            Selection::All
+        } else {
+            Selection::Files(files)
+        },
+        all_worktrees,
+        max_file_size: max_file_size_mib.saturating_mul(1024 * 1024),
+        allow_broad_root,
+        // Where the vault would live (never created or opened here); its files are never eligible.
+        vault_root: resolve_vault_dir(vault_args.vault.as_deref()).ok(),
+    };
+    let result = clean::plan(&cwd()?, &opts, &ctx);
+    ctx.progress.clear();
+    match result {
+        Err(Error::Interrupted(i)) => Ok(interrupted_exit(i, "cleanup preview stopped")),
+        Err(e) => Err(e),
+        Ok(plan) => {
+            emit(json_mode, &plan, |st| clean_text::render_preview(&plan, st))?;
+            Ok(if plan.complete() { 0 } else { 3 })
+        }
+    }
 }

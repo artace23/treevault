@@ -500,6 +500,13 @@ pub fn ignored_paths(worktree: &Path, ctx: &ScanContext) -> Result<PathList, Err
     .map(nul_list)
 }
 
+/// Every path in the index (tracked files, including staged additions), as raw bytes, and
+/// whether the list was truncated. Used by `clean` as an independent check that a file
+/// selected for cleanup is not tracked. A truncated list MUST be treated as "unknown".
+pub fn tracked_paths(worktree: &Path, ctx: &ScanContext) -> Result<PathList, Error> {
+    run(worktree, &[], &["ls-files", "-z", "--cached"], ctx).map(nul_list)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

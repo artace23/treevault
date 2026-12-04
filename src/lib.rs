@@ -1,10 +1,11 @@
 //! TreeVault: a Git-aware scanner, encrypted snapshot vault and conflict-aware restore.
 //!
-//! Safety contract (see CLAUDE.md): this crate never deletes user files, never replaces an
+//! Safety contract (see CLAUDE.md): this crate never deletes user files (`clean` only previews), never replaces an
 //! existing file, never follows symlinks/junctions, only runs read-only, supervised Git
 //! commands, and reads file contents only for files it snapshots (encrypting them at once).
 
 pub mod classify;
+pub mod clean;
 pub mod cli;
 pub mod commands;
 pub mod context;
