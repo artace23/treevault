@@ -5,6 +5,17 @@ versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (v0.4.0 in development: design and non-destructive planner only)
+- `treevault clean` (preview only): builds a cleanup plan of the untracked/ignored regular files a *future*
+  protected cleanup could remove, with size, SHA-256 and file identity, plus every excluded entry and its reason.
+  **It cannot delete, move or modify anything**; there is no `--apply`, `--force`, `--yes`, `--no-backup` or
+  `--skip-verify`. Tracked, staged, `.git`, linked, hard-linked, nested-repository, generated, oversize and vault
+  files are never planned; if Git's tracked-file list cannot be read completely, nothing is planned. The preview
+  reads file contents only to hash them.
+- Design and threat model for protected cleanup: `docs/design/v0.4-protected-cleanup.md`. Deletion is not
+  implemented and awaits approval; on Windows it is proposed to stay disabled (no stable file identity or
+  delete-by-handle).
+
 ## [0.3.0]: experimental public alpha (2026-12-04)
 
 > **Experimental public alpha.** Adds encrypted snapshots and a conflict-aware restore. Not independently audited;

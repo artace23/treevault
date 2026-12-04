@@ -7,7 +7,8 @@ encryption comes from a pre-1.0 library (see below). Do not use it as your only 
 - `scan` and `worktrees` are read-only and never read file contents.
 - `vault` and `snapshot` read the contents of selected files and store them **encrypted** in a local vault.
 - `restore` writes decrypted files back to disk, and **never replaces an existing file**.
-- TreeVault makes no network connections, and nothing in it deletes user files (safe cleanup is not implemented).
+- TreeVault makes no network connections, and nothing in it deletes user files (`treevault clean` is a preview only; safe cleanup is in design, see
+  `docs/design/v0.4-protected-cleanup.md`).
 
 ## Threat model
 TreeVault is run by a developer on their own repositories. It must not damage those repositories, leak secrets

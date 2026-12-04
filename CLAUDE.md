@@ -15,9 +15,12 @@ Docs must separate implemented features from planned ones.
 - v0.3.0 (EXPERIMENTAL PUBLIC ALPHA; prepared on `main`, tag only after release blockers are resolved): includes the
   v0.2.0 snapshot engine (`vault init`, `snapshot create|list|show|verify`, `src/vault/`) and `restore`
   (`src/vault/restore.rs`). Cargo version is 0.3.0.
-- Do NOT implement v0.4+ (safe cleanup, integrations) without being asked. TreeVault never deletes user data.
+- v0.4.0 (IN DESIGN, unreleased, version not bumped): only the NON-DESTRUCTIVE `clean` planner/preview exists
+  (`src/clean/`). Do NOT implement deletion until the user approves `docs/design/v0.4-protected-cleanup.md`;
+  v0.5+ (integrations) not without being asked. TreeVault never deletes user data. The planner reads file contents
+  only to SHA-256 them (never printed/stored); it must stay fail-closed (unverifiable Git index => nothing planned).
 
-Roadmap (planned, not implemented): v0.4 safe cleanup, v0.5 developer integrations.
+Roadmap (planned, not implemented): v0.4 safe cleanup (deletion), v0.5 developer integrations.
 
 ## Mandatory safety rules (v0.1.0)
 - All repository operations are read-only. Never delete, move, modify or stash user files.

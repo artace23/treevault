@@ -13,7 +13,8 @@ without ever replacing one that already exists.
 > encryption library, and the features are new. Do not rely on it as your only copy of anything important. Read
 > [Known limitations](#known-limitations) and [SECURITY.md](SECURITY.md) first.
 >
-> TreeVault **never deletes your files**. Safe cleanup of worktrees (v0.4.0) is not implemented.
+> TreeVault **never deletes your files**. Safe cleanup of worktrees (v0.4.0) is in design: `treevault clean` is a
+> **preview only** and cannot delete anything.
 > The vault lives on **your local disk**: it protects against destructive cleanup, **not against disk failure, theft,
 > or deleting the vault**.
 
@@ -332,7 +333,7 @@ See [SECURITY.md](SECURITY.md) for the threat model and residual risks.
 | v0.1.0: read-only scanner (`scan`, `worktrees`, JSON) | Released |
 | v0.2.0: snapshot engine (selective backups, encrypted local vault, manifests, integrity verification) | In v0.3.0 |
 | v0.3.0: recovery engine (restore previews, conflict detection, never replaces an existing file) | **Experimental public alpha** |
-| v0.4.0: safe cleanup (removal preview, confirmation, verified backup first) | Planned |
+| v0.4.0: safe cleanup. **Preview (`treevault clean`) is implemented on `main`; deletion is not** (design: `docs/design/v0.4-protected-cleanup.md`) | In design |
 | v0.5.0: developer integrations (Claude Code and other agents, optional hooks) | Planned |
 
 ## Development
