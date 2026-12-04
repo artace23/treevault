@@ -14,6 +14,7 @@
 //! snapshots permanently unrecoverable. The vault lives on the local disk: it
 //! protects against destructive cleanup, NOT against disk failure.
 
+pub(crate) mod anchor;
 pub mod crypto;
 pub mod restore;
 pub mod snapshot;

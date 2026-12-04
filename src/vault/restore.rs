@@ -9,15 +9,25 @@
 //! - Paths must be relative, free of `..`, drive prefixes and backslashes, and may
 //!   never point into a `.git` directory (a forged `.git/config` could make Git run
 //!   attacker-chosen commands later).
-//! - Each parent directory must be a real directory (never a symlink or junction), and
-//!   the final parent must canonicalize inside the destination root.
+//! - **Capability-relative writes.** The destination root is opened once as a directory
+//!   handle (an [`Anchor`], backed by `cap-std`). Directory walking, directory creation,
+//!   temporary-file creation, placement and cleanup all happen *relative to that handle*, one
+//!   path component at a time, so replacing a directory with a link after it was opened cannot
+//!   redirect a write outside the destination. There is no absolute-path fallback.
+//! - Each parent directory must still be a real directory (never a symlink or junction); this
+//!   policy check is kept as defence in depth, independent of the capability boundary.
 //! - Existing files are NEVER replaced. An identical file is skipped; a different one is a
 //!   conflict and is left untouched. There is deliberately no overwrite option.
 //! - Data is decrypted into a temporary file next to the destination, its length and
 //!   SHA-256 are checked against the manifest, and only then is it placed. Unverified
-//!   data never appears at a final path.
-//! - By default new files are placed with a no-clobber operation (hard link, falling
-//!   back to `create_new`), so a file created concurrently is not replaced.
+//!   data never appears at a final path, and the placed file is hashed again afterwards so a
+//!   substituted temporary file is reported instead of being accepted.
+//! - New files are placed with an atomic no-clobber operation (hard link, falling back to
+//!   `create_new` on filesystems without hard links), so a file created concurrently is not
+//!   replaced.
+//!
+//! This is not race-free: see SECURITY.md for the assumptions and the remaining limits
+//! (the destination root itself, mount points, renamed directories, hard links).
 //!
 //! Not preserved in this version: permissions and timestamps (the manifest does not
 //! record them). Restored files are owner-only on Unix and inherit directory
@@ -31,19 +41,22 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::context::{Interrupt, ScanContext};
-use crate::discover::is_link_like;
 use crate::error::Error;
 use crate::scan;
+use crate::vault::anchor::{Anchor, Backend};
 use crate::vault::crypto;
 use crate::vault::snapshot::{
-    open_new_secret, read_index, show, valid_object_name, Manifest, ManifestEntry, ObjectRef,
+    read_index, show, valid_object_name, Manifest, ManifestEntry, ObjectRef,
 };
 
 // ------------------------------------------------------------ path validation
 
-const WINDOWS_RESERVED: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+/// Reserved Windows device names. Superscript digits (`COM¹`) are normalised before matching
+/// (RUSTSEC-2024-0445 was exactly such a bypass in another sandbox).
+const WINDOWS_RESERVED: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2", "COM3", "COM4",
+    "COM5", "COM6", "COM7", "COM8", "COM9", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6",
+    "LPT7", "LPT8", "LPT9",
 ];
 
 /// Validate a manifest path and split it into components, or say why it is unsafe.
@@ -87,7 +100,20 @@ pub fn safe_components(rel: &str) -> Result<Vec<&str>, String> {
             if c.ends_with('.') || c.ends_with(' ') {
                 return Err("trailing dot or space (not allowed on Windows)".into());
             }
-            let stem = c.split('.').next().unwrap_or("").to_ascii_uppercase();
+            let stem: String = c
+                .split('.')
+                .next()
+                .unwrap_or("")
+                .trim_end()
+                .chars()
+                .map(|ch| match ch {
+                    '\u{b9}' => '1',
+                    '\u{b2}' => '2',
+                    '\u{b3}' => '3',
+                    other => other,
+                })
+                .collect::<String>()
+                .to_ascii_uppercase();
             if WINDOWS_RESERVED.contains(&stem.as_str()) {
                 return Err("reserved Windows device name".into());
             }
@@ -320,63 +346,90 @@ fn outcome(e: &ManifestEntry, status: Status, detail: impl Into<Option<String>>)
     }
 }
 
-/// State of the destination after checking every parent directory.
-enum Dest {
-    /// Parent chain exists as real directories; nothing at the destination.
-    Absent,
-    /// Some parent directories do not exist yet (they would be created).
-    ParentsMissing,
-    /// A regular file exists (length given).
-    File(u64),
+/// Moments at which the engine reports what it is doing to an [`Interference`] probe.
+///
+/// Production passes a probe that does nothing. The adversarial tests use it to change the
+/// filesystem at exact moments, which makes races deterministic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    /// Parent directories are open (and created, when restoring); the temp file is not yet.
+    ParentsReady,
+    /// The verified temporary file is written and closed; placement is about to happen.
+    BeforePlace,
+    /// The file was placed and re-verified.
+    AfterPlace,
 }
 
-/// Walk the parent chain without following links. `Err` is a `Blocked` reason.
-fn inspect_destination(base: &Path, comps: &[&str]) -> Result<Dest, String> {
-    let mut cur = base.to_path_buf();
-    for c in &comps[..comps.len() - 1] {
-        cur.push(c);
-        match fs::symlink_metadata(&cur) {
-            Ok(m) if is_link_like(&m) => {
-                return Err(format!(
-                    "{} is a symlink or junction; not followed",
-                    cur.display()
-                ))
-            }
-            Ok(m) if !m.is_dir() => {
-                return Err(format!("{} exists and is not a directory", cur.display()))
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Dest::ParentsMissing),
-            Err(e) => return Err(format!("cannot inspect {}: {e}", cur.display())),
-        }
-    }
-    cur.push(comps[comps.len() - 1]);
-    match fs::symlink_metadata(&cur) {
-        Ok(m) if is_link_like(&m) || !m.is_file() => Err(
-            "a directory, symlink or special file already exists at the destination; it is never replaced"
-                .into(),
-        ),
-        Ok(m) => Ok(Dest::File(m.len())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Dest::Absent),
-        Err(e) => Err(format!("cannot inspect {}: {e}", cur.display())),
+pub(crate) trait Interference {
+    fn at(&self, stage: Stage, rel: &str);
+    /// TEST KNOB: skip the link / is-a-directory policy checks so tests can show that the
+    /// capability boundary alone still contains the write.
+    fn skip_link_policy(&self) -> bool {
+        false
     }
 }
 
-/// Create missing parent directories one level at a time, re-checking each.
-fn create_parents(base: &Path, comps: &[&str]) -> Result<PathBuf, String> {
-    let mut cur = base.to_path_buf();
-    for c in &comps[..comps.len() - 1] {
-        cur.push(c);
-        match fs::symlink_metadata(&cur) {
-            Ok(m) if !is_link_like(&m) && m.is_dir() => {}
-            Ok(_) => return Err(format!("{} is not a plain directory", cur.display())),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir(&cur).map_err(|e| format!("cannot create {}: {e}", cur.display()))?
+struct Quiet;
+
+impl Interference for Quiet {
+    fn at(&self, _: Stage, _: &str) {}
+}
+
+/// The opened destination root for one worktree, or why there is none.
+enum Root {
+    Open(Anchor),
+    /// Preview only: the `--to` directory does not exist yet, so every file would be new.
+    Missing,
+    Unavailable(String),
+}
+
+enum Parent {
+    Ready(Anchor),
+    /// Preview only: some parent directories do not exist yet.
+    Missing,
+}
+
+/// Walk the parent directories one component at a time, holding a handle at each step.
+/// Missing directories are created (unless previewing). `Err` is a `Blocked` reason.
+fn walk_parents(
+    root: &Anchor,
+    parents: &[&str],
+    create: bool,
+    skip_policy: bool,
+) -> Result<Parent, String> {
+    let mut cur = root
+        .try_clone()
+        .map_err(|e| format!("cannot use the destination directory: {e}"))?;
+    for c in parents {
+        let mut created = false;
+        loop {
+            match cur.meta(c) {
+                Ok(m) if !skip_policy && m.is_link => {
+                    return Err(format!("`{c}` is a symlink or junction; never followed"))
+                }
+                Ok(m) if !skip_policy && !m.is_dir => {
+                    return Err(format!("`{c}` exists and is not a directory"))
+                }
+                Ok(_) => break,
+                Err(e) if e.kind() == io::ErrorKind::NotFound && !created => {
+                    if !create {
+                        return Ok(Parent::Missing);
+                    }
+                    match cur.create_dir(c) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(e) => return Err(format!("cannot create `{c}`: {e}")),
+                    }
+                    created = true; // look again at what is there now
+                }
+                Err(e) => return Err(format!("cannot inspect `{c}`: {e}")),
             }
-            Err(e) => return Err(format!("cannot inspect {}: {e}", cur.display())),
         }
+        cur = cur.child_dir(c).map_err(|e| {
+            format!("`{c}` cannot be opened inside the destination (a link leaving it?): {e}")
+        })?;
     }
-    Ok(cur)
+    Ok(Parent::Ready(cur))
 }
 
 fn temp_name() -> Result<String, Error> {
@@ -386,25 +439,32 @@ fn temp_name() -> Result<String, Error> {
     Ok(format!(".treevault-restore-{}.tmp", crypto::hex(&rnd)))
 }
 
-/// Place verified data without ever clobbering an existing file.
-fn place(tmp: &Path, dest: &Path) -> io::Result<()> {
-    match fs::hard_link(tmp, dest) {
-        Ok(()) => fs::remove_file(tmp),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
-        Err(_) => {
-            // Hard links are unavailable on some filesystems: copy with create_new.
-            let mut out = open_new_secret(dest)?;
-            let result = io::copy(&mut File::open(tmp)?, &mut out)
-                .and_then(|_| out.flush())
-                .and_then(|()| out.sync_all());
-            if result.is_err() {
-                // We created `dest` just now, so removing the partial file is safe.
-                let _ = fs::remove_file(dest);
-                return result;
-            }
-            fs::remove_file(tmp)
-        }
+enum Placement {
+    /// Something already exists at the destination.
+    Exists,
+    Other(io::Error),
+}
+
+/// Fallback for filesystems without hard links: create the destination with `create_new`
+/// (atomic no-clobber) and copy the verified bytes into it.
+fn copy_no_clobber(p: &Anchor, tmp: &str, name: &str) -> Result<(), Placement> {
+    let mut dst = match p.create_new(name) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(Placement::Exists),
+        Err(e) => return Err(Placement::Other(e)),
+    };
+    let result = p
+        .open_read(tmp)
+        .and_then(|mut src| io::copy(&mut src, &mut dst))
+        .and_then(|_| dst.flush())
+        .and_then(|()| dst.sync_all());
+    if let Err(e) = result {
+        drop(dst);
+        // We created `name` just now with create_new, so this partial file is ours.
+        let _ = p.remove_file(name);
+        return Err(Placement::Other(e));
     }
+    Ok(())
 }
 
 struct Context<'a> {
@@ -417,8 +477,8 @@ struct Context<'a> {
 fn restore_one(
     cx: &Context<'_>,
     e: &ManifestEntry,
-    base: &Base,
-    canonical_base: &mut HashMap<PathBuf, PathBuf>,
+    root: &Root,
+    probe: &dyn Interference,
 ) -> FileOutcome {
     let comps = match safe_components(&e.path) {
         Ok(c) => c,
@@ -430,9 +490,10 @@ fn restore_one(
             )
         }
     };
-    let base = match base {
-        Ok(b) => b,
-        Err(why) => return outcome(e, Status::Blocked, why.clone()),
+    let root_anchor = match root {
+        Root::Open(a) => Some(a),
+        Root::Missing => None,
+        Root::Unavailable(why) => return outcome(e, Status::Blocked, why.clone()),
     };
     if !blob_name_ok(&e.blob) {
         return outcome(
@@ -449,25 +510,56 @@ fn restore_one(
             "the blob is not listed in the snapshot index".to_string(),
         );
     };
-
-    let existing = match inspect_destination(base, &comps) {
-        Ok(d) => d,
-        Err(why) => return outcome(e, Status::Blocked, why),
+    let Some((name, parents)) = comps.split_last() else {
+        return outcome(e, Status::Blocked, "empty path".to_string());
     };
-    let dest = comps.iter().fold(base.clone(), |p, c| p.join(c));
-    if let Dest::File(len) = existing {
-        let same = len == e.size
-            && File::open(&dest)
-                .and_then(|f| crypto::sha256_reader(BufReader::new(f)))
-                .is_ok_and(|d| d.sha256 == e.sha256);
-        if same {
-            return outcome(e, Status::Identical, None);
+    let name: &str = name;
+
+    // Walk to the parent directory, holding a handle at every level.
+    let parent: Option<Anchor> = match root_anchor {
+        None => None,
+        Some(r) => match walk_parents(r, parents, !cx.opts.dry_run, probe.skip_link_policy()) {
+            Ok(Parent::Ready(p)) => Some(p),
+            Ok(Parent::Missing) => None,
+            Err(why) => return outcome(e, Status::Blocked, why),
+        },
+    };
+
+    // What is at the destination right now?
+    if let Some(p) = &parent {
+        match p.meta(name) {
+            Ok(m) if m.is_link || !m.is_file => {
+                return outcome(
+                    e,
+                    Status::Blocked,
+                    "a directory, symlink or special file already exists at the destination; it is never replaced"
+                        .to_string(),
+                )
+            }
+            Ok(m) => {
+                let same = m.len == e.size
+                    && p.open_read(name)
+                        .and_then(|f| crypto::sha256_reader(BufReader::new(f)))
+                        .is_ok_and(|d| d.sha256 == e.sha256);
+                if same {
+                    return outcome(e, Status::Identical, None);
+                }
+                return outcome(
+                    e,
+                    Status::Conflict,
+                    "a different file exists; it is never replaced and was left untouched"
+                        .to_string(),
+                );
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return outcome(
+                    e,
+                    Status::Blocked,
+                    format!("cannot inspect the destination: {err}"),
+                )
+            }
         }
-        return outcome(
-            e,
-            Status::Conflict,
-            "a different file exists; it is never replaced and was left untouched".to_string(),
-        );
     }
 
     // Integrity: ciphertext hash against the index, then decrypt and check plaintext.
@@ -507,41 +599,25 @@ fn restore_one(
         };
     }
 
-    // Create parents, then confirm the final parent really is inside the base.
-    let parent = match create_parents(base, &comps) {
-        Ok(p) => p,
-        Err(why) => return outcome(e, Status::Blocked, why),
+    let Some(p) = parent else {
+        return outcome(
+            e,
+            Status::Failed,
+            "internal error: the destination directory is unavailable".to_string(),
+        );
     };
-    let canon_base = canonical_base
-        .entry(base.clone())
-        .or_insert_with(|| fs::canonicalize(base).unwrap_or_else(|_| base.clone()));
-    match fs::canonicalize(&parent) {
-        Ok(p) if p.starts_with(&*canon_base) => {}
-        Ok(_) => {
-            return outcome(
-                e,
-                Status::Blocked,
-                "the destination resolves outside the target directory".to_string(),
-            )
-        }
-        Err(err) => {
-            return outcome(
-                e,
-                Status::Blocked,
-                format!("cannot resolve the destination: {err}"),
-            )
-        }
-    }
+    probe.at(Stage::ParentsReady, &e.path);
 
+    // Stage the verified bytes next to the destination, inside the same directory handle.
     let tmp = match temp_name() {
-        Ok(n) => parent.join(n),
+        Ok(n) => n,
         Err(err) => return outcome(e, Status::Failed, err.to_string()),
     };
     let cleanup = |status: Status, detail: String| {
-        let _ = fs::remove_file(&tmp);
+        let _ = p.remove_file(&tmp);
         outcome(e, status, detail)
     };
-    let out = match open_new_secret(&tmp) {
+    let out = match p.create_new(&tmp) {
         Ok(f) => f,
         Err(err) => {
             return outcome(
@@ -578,14 +654,59 @@ fn restore_one(
     if let Err(err) = synced {
         return cleanup(Status::Failed, format!("cannot write the file: {err}"));
     }
-    match place(&tmp, &dest) {
-        Ok(()) => outcome(e, Status::Restored, None),
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => cleanup(
-            Status::Conflict,
-            "a file appeared at the destination while restoring; left untouched".to_string(),
-        ),
-        Err(err) => cleanup(Status::Failed, format!("cannot place the file: {err}")),
+
+    // Atomic no-clobber placement.
+    probe.at(Stage::BeforePlace, &e.path);
+    let placed = match p.hard_link(&tmp, name) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(Placement::Exists),
+        Err(_) => copy_no_clobber(&p, &tmp, name),
+    };
+    match placed {
+        Ok(()) => {}
+        Err(Placement::Exists) => {
+            return cleanup(
+                Status::Conflict,
+                "a file appeared at the destination while restoring; left untouched".to_string(),
+            )
+        }
+        Err(Placement::Other(err)) => {
+            return cleanup(Status::Failed, format!("cannot place the file: {err}"))
+        }
     }
+    let leftover = p.remove_file(&tmp).err();
+
+    // Re-verify what is now at the destination: a temporary file swapped between the check and
+    // the placement would otherwise be accepted. A mismatch is left in place and reported.
+    let rehash = p
+        .open_read(name)
+        .map_err(|err| err.to_string())
+        .and_then(|f| crypto::sha256_reader(BufReader::new(f)).map_err(|err| err.to_string()));
+    match rehash {
+        Ok(d) if verify(&d) => {}
+        Ok(_) => {
+            return outcome(
+                e,
+                Status::Failed,
+                "the file at the destination does not match the snapshot: it changed while being placed (possible interference); it was left in place, please inspect it"
+                    .to_string(),
+            )
+        }
+        Err(msg) => {
+            return outcome(
+                e,
+                Status::Failed,
+                format!("the placed file could not be re-verified ({msg}); please inspect it"),
+            )
+        }
+    }
+    probe.at(Stage::AfterPlace, &e.path);
+    let detail = leftover.map(|err| {
+        format!(
+            "restored, but the temporary file could not be removed ({err}); it is safe to delete"
+        )
+    });
+    outcome(e, Status::Restored, detail)
 }
 
 /// Restore (or preview restoring) files from a snapshot.
@@ -600,6 +721,30 @@ pub fn restore(
     identity: &age::pq::Identity,
     opts: &RestoreOptions,
     ctx: &ScanContext,
+) -> Result<RestoreReport, Error> {
+    restore_inner(
+        cwd,
+        id,
+        dir,
+        identity,
+        opts,
+        ctx,
+        Backend::Capability,
+        &Quiet,
+    )
+}
+
+/// The engine behind [`restore`], with an injectable backend and probe for the tests.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn restore_inner(
+    cwd: &Path,
+    id: &str,
+    dir: &Path,
+    identity: &age::pq::Identity,
+    opts: &RestoreOptions,
+    ctx: &ScanContext,
+    backend: Backend,
+    probe: &dyn Interference,
 ) -> Result<RestoreReport, Error> {
     let index = read_index(dir).map_err(Error::Integrity)?;
     if index.id != id {
@@ -644,13 +789,36 @@ pub fn restore(
 
     let chosen = selected(&manifest, opts)?;
     let (bases, destination) = resolve_bases(cwd, &manifest, &chosen, opts, ctx)?;
-    if opts.to.is_some() && !opts.dry_run {
-        for base in bases.values().flatten() {
-            fs::create_dir_all(base).map_err(|e| Error::Io {
-                context: format!("cannot create {}", base.display()),
-                source: e,
-            })?;
-        }
+
+    // Open each destination root exactly once. This is the only place a path is followed from
+    // the ambient filesystem; everything below it is relative to the opened handle.
+    let mut roots: HashMap<usize, Root> = HashMap::new();
+    for (w, base) in &bases {
+        let root = match base {
+            Err(why) => Root::Unavailable(why.clone()),
+            Ok(path) => {
+                let explicit_to = opts.to.is_some();
+                match Anchor::open_root(path, backend, explicit_to && !opts.dry_run) {
+                    Ok(a) => Root::Open(a),
+                    Err(e)
+                        if explicit_to && opts.dry_run && e.kind() == io::ErrorKind::NotFound =>
+                    {
+                        Root::Missing
+                    }
+                    Err(e) if explicit_to && !opts.dry_run => {
+                        return Err(Error::Io {
+                            context: format!("cannot create or open {}", path.display()),
+                            source: e,
+                        })
+                    }
+                    Err(e) => Root::Unavailable(format!(
+                        "cannot open the destination directory {}: {e}",
+                        path.display()
+                    )),
+                }
+            }
+        };
+        roots.insert(*w, root);
     }
 
     let cx = Context {
@@ -675,7 +843,6 @@ pub fn restore(
         not_attempted: 0,
         files: Vec::with_capacity(chosen.len()),
     };
-    let mut canonical = HashMap::new();
     let total = chosen.len();
     for (n, e) in chosen.iter().enumerate() {
         if report.interrupted.is_none() {
@@ -691,12 +858,15 @@ pub fn restore(
             .set(&format!("restoring {}/{}: {}", n + 1, total, e.path));
         report
             .files
-            .push(restore_one(&cx, e, &bases[&e.worktree], &mut canonical));
+            .push(restore_one(&cx, e, &roots[&e.worktree], probe));
     }
     ctx.progress.clear();
     report.tally();
     Ok(report)
 }
+
+#[cfg(test)]
+mod attack_tests;
 
 #[cfg(test)]
 mod tests {

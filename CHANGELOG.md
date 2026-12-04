@@ -42,6 +42,23 @@ versioning follows [SemVer](https://semver.org/).
   runner and smoke-tested (an encrypt, verify and restore round trip), with a combined `SHA256SUMS`. Actions are pinned
   to commit SHAs and workflow permissions are minimal. Not published to crates.io.
 
+### Security
+- **Capability-based restore.** Every step of the restore write path (directory walk and creation, temporary-file
+  creation, no-clobber placement and cleanup) now happens relative to a directory handle opened once for the
+  destination (`cap-std` 4.0.3), one path component at a time. This closes the window in which a directory replaced by a
+  link between the check and the write could redirect a new file outside the destination. It is not race-free; the
+  remaining assumptions are documented in SECURITY.md (the destination root, renamed directories, links inside the
+  destination, mount points, the library's own resolver, filesystems without hard links).
+- The placed file is hashed again after placement, so a substituted temporary file is reported as a failure.
+- Windows reserved device names are matched with superscript digits normalised (`COM¹`), and `COM0`, `LPT0`, `CONIN$`
+  and `CONOUT$` are refused.
+- Deterministic adversarial tests (parent and nested-parent substitution, symlinks and junctions, directory and
+  destination-root renames, concurrent file creation, temporary-file substitution, cancellation) with a mutation test
+  against a test-only path-based backend that confirms the tests detect the original weakness.
+- Private vulnerability reporting is enabled for the repository.
+- New dependency `cap-std` 4.0.3 (+11 crates on Windows and macOS, +13 on Linux; permissive licences). `cargo audit`:
+  no vulnerabilities in 190 crates; one build-time-only unmaintained warning (`basic-toml`, via `age`).
+
 ### Changed
 - Help text and documentation describe the snapshot and restore features and the alpha status.
 
@@ -55,7 +72,11 @@ versioning follows [SemVer](https://semver.org/).
 - A lost passphrase cannot be recovered. The vault is on the same disk as your repositories.
 - Permissions and timestamps are not restored; Windows ACLs are inherited from the destination folder. See
   README.md ("Windows permissions") and SECURITY.md.
-- Residual filesystem races are documented in SECURITY.md.
+- Restore is not race-free (see SECURITY.md). A same-size file substituted during snapshot creation on Windows is not
+  detected, and scanning still uses path-based filesystem calls.
+- Forged snapshots (snapshots are not signed) can create new files with attacker-chosen content at harmless paths.
+- The interactive passphrase prompt was tested on Windows only. Files managed by Git LFS or other filters may be
+  reported as modified.
 
 ## [0.1.0]: read-only scanner (pre-release, 2026-12-02)
 

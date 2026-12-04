@@ -6,7 +6,7 @@ Platforms: Windows (initial dev env), macOS, Linux. Avoid platform-specific arch
 
 ## Philosophy
 Minimal, fast, reliable. Local and offline. No telemetry, accounts, cloud, or unnecessary AI features.
-Safety over convenience. Evaluate every dependency before adding it (current: clap, ctrlc, serde, serde_json, age, sha2, getrandom, rpassword; dev: tempfile).
+Safety over convenience. Evaluate every dependency before adding it (current: cap-std, clap, ctrlc, serde, serde_json, age, sha2, getrandom, rpassword; dev: tempfile).
 Do not claim features are unique without evidence. Never fabricate benchmarks, stars, or adoption numbers.
 Docs must separate implemented features from planned ones.
 
@@ -30,9 +30,15 @@ Roadmap (planned, not implemented): v0.4 safe cleanup, v0.5 developer integratio
   passphrases, keys or file contents. Never overwrite vault files (`write_new` uses create_new). A snapshot is built in
   `.tmp-<id>`, verified by re-reading every object, then renamed; never report success before that passes.
 - Restore treats the decrypted manifest as UNTRUSTED (snapshots have no sender authentication). Keep every layer: path
-  validation (`safe_components`, no `.git`, no `..`), link-free parents, canonical containment, in-place restore only
+  validation (`safe_components`, no `.git`, no `..`), link-free parents, capability-relative writes, in-place restore only
   into the current repository's worktrees, NO overwrite option exists (existing files are never replaced), hash-check before placing. Never relax
   one layer because another exists.
+- **Restore writes are capability-relative.** All destination I/O (walk, mkdir, temp file, no-clobber placement, cleanup)
+  goes through `vault::anchor::Anchor` (a `cap-std` directory handle opened once for the destination root), one path
+  component at a time. NEVER add an absolute-path operation to the restore write path or a fallback to one; the
+  `PathBased` backend is `cfg(test)` only and exists to prove the adversarial tests detect the old weakness. Keep
+  `cap-std >= 4.0.3` (RUSTSEC-2026-0482) and run `cargo audit` before every release. Do not claim restore is race-free;
+  keep SECURITY.md's list of assumptions accurate.
 - The vault must stay outside every scanned worktree. Skipped items must be listed and mark the snapshot INCOMPLETE.
 - Never follow symlinks or Windows junctions (`symlink_metadata` only; reparse-point attribute checked on Windows).
 - Never silently ignore errors: record an `Issue`, set `complete = false`, exit code 3.

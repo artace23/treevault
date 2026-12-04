@@ -210,8 +210,10 @@ uses the `age` library (a pre-1.0 release; see [SECURITY.md](SECURITY.md)).
   checked against the snapshot **before** it is placed; damaged or tampered data is reported as `corrupt` and never
   written. Other files are still restored. If the index or manifest itself does not check out, nothing is restored.
 - **Path safety.** Snapshot contents are treated as untrusted: absolute paths, `..`, drive prefixes, backslashes and
-  anything inside a `.git` directory are refused, parent directories that are symlinks or junctions are never
-  followed, and the destination must resolve inside the target directory.
+  anything inside a `.git` directory are refused, and parent directories that are symlinks or junctions are never
+  followed. All writes go through a directory handle opened once for the destination (the `cap-std` library), one path
+  component at a time, so replacing a directory with a link while a restore runs cannot redirect a write outside the
+  destination. This is **not race-free**; see [SECURITY.md](SECURITY.md) for what it does and does not guarantee.
 - **Not restored:** permissions and timestamps (the snapshot does not record them). See
   [Windows permissions](#windows-permissions). A crash can leave a `.treevault-restore-*.tmp` file next to the
   destination; it is safe to delete.
@@ -276,7 +278,8 @@ Generated directories are shown as a single entry and are not looked inside. The
   appear modified).
 - **Encrypted at rest.** `snapshot create` reads only the files it stores, streams them straight into `age`
   encryption, and never prints them. File names are also encrypted.
-- **Symlinks and Windows junctions are never followed**, when scanning, snapshotting or restoring.
+- **Symlinks and Windows junctions are never followed**, when scanning, snapshotting or restoring. Restore writes
+  are capability-relative (a directory handle, not absolute paths), with the limits listed under Known limitations.
 - **Bounded:** Git subprocesses are time-limited and output-capped; entries per worktree are capped.
 - **Broad roots refused:** scanning a home directory or filesystem root requires `--allow-broad-root`.
 - **No silent failures:** unreadable paths, Git warnings, limits, timeouts and Ctrl+C all mark the result incomplete.
@@ -303,9 +306,18 @@ See [SECURITY.md](SECURITY.md) for the threat model and residual risks.
   by default and `--timeout` exists.
 - TreeVault trusts the repository's own `.git` directory like any Git command does (Git's `safe.directory` check stays
   active). Do not run it on repositories you do not trust.
-- Residual filesystem races (documented in SECURITY.md): between a check and the following read or write, someone with
-  write access to the repository or restore destination could swap a directory for a link. Restore mitigates this
-  with a canonical containment check but cannot eliminate it.
+- **Restore is not race-free.** Writes are confined to the destination with a directory handle (`cap-std`), but the
+  destination root itself is trusted, a directory renamed while open is followed to its new location, links *inside* the
+  destination can still redirect writes within it, mount points are not tested, and the library's own path resolver
+  (used on Windows, macOS and older Linux kernels) has had two sandbox-escape advisories, both fixed in the version we
+  require. Details: [SECURITY.md](SECURITY.md).
+- **Forged snapshots.** Because snapshots are not signed, someone who can write to your vault could craft a snapshot
+  that restores *new* files with content they chose, at harmless paths. Review restored files, especially scripts and
+  configuration.
+- **Snapshot creation has a Windows race:** a file replaced by another *same-size* regular file while a snapshot is
+  being created is not detected (Unix compares device and inode). Scanning also uses path-based filesystem calls.
+- **Git LFS and filter-managed files** may be reported as modified, because TreeVault never runs a repository's
+  clean/smudge filters; the ratings are name-based, so LFS pointer files and large media are not treated specially.
 - File names in output may themselves be sensitive.
 - **Platform verification:** CI (format, Clippy, the full test suite, and a release build) passes on `ubuntu-latest`,
   `macos-latest` and `windows-latest`, and each release binary passes a smoke test on its own platform. That covers

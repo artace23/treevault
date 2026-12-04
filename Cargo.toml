@@ -11,6 +11,9 @@ categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 age = { version = "0.13.0", default-features = false }
+# Capability-relative filesystem access for the restore write path. 4.0.3 or later is required:
+# earlier 4.x releases have a sandbox escape (RUSTSEC-2026-0482).
+cap-std = "4.0.3"
 clap = { version = "4", features = ["derive"] }
 # Ctrl+C handling without unsafe code in this crate; "termination" also covers SIGTERM/SIGHUP.
 ctrlc = { version = "3", features = ["termination"] }

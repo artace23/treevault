@@ -57,11 +57,11 @@ not authenticated, so someone with write access to the vault could forge a manif
 |---|---|
 | Path traversal | Every manifest path is validated: absolute paths, `..`/`.` components, empty components, drive prefixes, backslashes and control characters are refused (plus Windows-reserved names and characters on Windows). Blob names must be `NNNNNN.age` and listed in the index. |
 | Writes into `.git` | Any path component equal to `.git` is refused (case-insensitive; also `.git.`, `git~1`, and names disguised with zero-width or bidirectional formatting characters), so a forged snapshot cannot plant `.git/config` or hooks that would later run commands. |
-| Symlink / junction escapes | Each parent directory is checked with `symlink_metadata` and must be a real directory; directories are created one level at a time; the final parent must canonicalize inside the destination root. The destination file itself must be absent or a regular file; directories, symlinks and special files are never touched. |
+| Symlink / junction escapes | **Capability-relative writes.** The destination root is opened once as a directory handle (`cap-std`); walking, directory creation, temporary-file creation, placement and cleanup all happen relative to that handle, one path component at a time, and the handle refuses any path that would leave the tree. Replacing a directory with a link after it was opened cannot redirect a write. The earlier policy check (each parent must be a real directory, never a symlink or junction) is kept as defence in depth. The destination file itself must be absent or a regular file; directories, symlinks and special files are never touched. See "What the capability boundary does and does not guarantee" below: this is not race-free. |
 | Arbitrary write targets | In-place restore only targets worktrees of the repository you run it in, matched by path; a forged worktree path cannot redirect writes. `--to` is an explicit user choice. |
 | **Overwriting** | **Never.** There is no overwrite option (`--overwrite` is a usage error). A different existing file is a conflict and is left untouched. New files are placed with a no-clobber operation (hard link, falling back to `create_new`), so a file created concurrently is not replaced either. |
 | Corrupt or tampered data | The manifest must match the index hash and decrypt (age authenticates). Each file is decrypted to a temporary file and its length and SHA-256 are compared with the manifest before it is placed; mismatches are reported as `corrupt` and never written. |
-| Plaintext on disk | A verified-but-not-yet-placed file exists briefly as `.treevault-restore-*.tmp` in the destination directory. A crash can leave one behind; it is safe to delete. |
+| Plaintext on disk | A verified-but-not-yet-placed file exists briefly as `.treevault-restore-*.tmp` in the destination directory. A crash can leave one behind; it is safe to delete. After placement the file is hashed again, so a temporary file that was swapped before placement is reported as a failure instead of being accepted. |
 | Metadata | Permissions and timestamps are not recorded or restored. |
 
 ### Windows permissions
@@ -85,36 +85,78 @@ icacls .env /inheritance:r /grant:r "$env:USERNAME:F"
 icacls "C:\path\to\vault" /inheritance:r /grant:r "$env:USERNAME:(OI)(CI)F"
 ```
 
-### Residual filesystem races and path handling
-No unsafe path handling is known to be unresolved. These races are **not** eliminated; each requires an attacker who
-can modify the repository, destination or vault concurrently (no network attacker is involved):
+### What the capability boundary does and does not guarantee
+Restore previously followed absolute paths for every step, so a directory replaced by a link between TreeVault's
+check and its write could redirect a *new* file outside the destination. That window is closed for the restore write
+path: the destination root is opened once as a directory handle and everything beneath it is reached through that
+handle (`cap-std` 4.0.3 or later; only single path components are ever passed to it). The adversarial suite
+(`src/vault/restore/attack_tests.rs`, run in CI on Windows, Linux and macOS) swaps parents, nested parents and the
+destination root, creates files concurrently, substitutes temporary files and cancels mid-run, and checks that nothing
+lands outside the destination. As a mutation test, the same attacks are run against a test-only path-based backend that
+reproduces the old behaviour: it is tricked into writing outside, which proves the tests would detect the weakness.
 
-1. **Scan:** a directory could be replaced by a link between the metadata check and `read_dir`. The check is repeated
-   immediately before reading. Impact: file names outside the repository may be listed.
-2. **Snapshot:** a file could be replaced between the metadata check and `open`. Unix compares device and inode; **on
-   Windows only the length and not-a-link are compared**, so replacement by a same-size regular file is not detected.
-   Impact: another regular file's contents may be stored encrypted in the snapshot.
-3. **Restore:** a parent directory could be replaced by a link after the checks and canonical containment test but
-   before the temporary file is created or placed. Mitigations: per-level link checks, canonical containment, and
-   no-clobber placement. Impact: a new file could be created outside the destination (never replacing an existing one).
-4. **Restore, Windows:** junction detection relies on the reparse-point attribute at check time.
-5. **Hostile snapshot content:** a forged snapshot can still create *new files with harmless paths but attacker-chosen
-   content*. Review restored files, especially scripts and configuration.
+**This does not make restore race-free.** Remaining assumptions and limits:
+
+1. **The destination root is the trust root.** Its path is followed once, as given (`--to` as typed, or the worktree
+   path Git reports). An attacker who controls a component of that path at the moment it is opened controls the root.
+2. **Renamed directories.** A handle keeps referring to the directory *object* that was opened. If a directory (or the
+   destination root) is renamed afterwards, files go into the moved directory, wherever it now lives. That is still the
+   originally opened tree, but not necessarily at its original path. On Windows the operating system refused to rename
+   or replace a directory TreeVault held open in our tests; on Unix it is allowed.
+3. **Links inside the destination.** A link swapped in after the policy check that points to another directory *inside*
+   the destination can redirect a write to that other directory. Writes cannot leave the destination tree.
+4. **Mount points.** The handle confines by path resolution, not by device. A bind mount or Unix mount inside the
+   destination can lead to another filesystem (creating one needs privileges). On Windows, junctions were refused in
+   our tests; volume mount points use the same reparse mechanism but were **not** tested.
+5. **Hard links and existing files.** TreeVault never writes into an existing file, but the check that decides
+   "identical or conflict" reads it, and an attacker could have pre-created hard links to other files.
+6. **Dependence on the `cap-std` resolver.** On Windows and macOS (and on Linux when `openat2` is unavailable: kernels
+   before 5.6 or a seccomp policy that blocks it) paths are resolved by `cap-primitives` in user space. That code has
+   had sandbox-escape advisories (RUSTSEC-2024-0445, Windows device names; RUSTSEC-2026-0482, paths ending in a slash),
+   both fixed in the version we require. It has not been independently audited as used here, and `cargo audit` must be
+   re-run for every release.
+7. **No hard links available** (FAT/exFAT, some network shares): placement falls back to `create_new` plus copy. It still
+   never replaces a file, but the destination is visible while it is being written, and a crash can leave a partial file.
+8. **Re-verification is not a lock.** A file swapped *after* the post-placement hash check is not detected.
+9. **A crash leaves staged plaintext** as `.treevault-restore-*.tmp` in the destination directory (safe to delete).
+10. **A forged snapshot can still create new files with harmless paths but attacker-chosen content.** Review restored
+    files, especially scripts and configuration. This is a consequence of snapshots not being signed.
+
+### Remaining races outside restore
+The capability work covers the restore write path only. Scanning and snapshot creation still use path-based
+filesystem calls:
+
+- **Scan:** a directory could be replaced by a link between the metadata check and `read_dir` (the check is repeated
+  immediately before reading). Impact: file names outside the repository may be listed.
+- **Snapshot creation:** a file could be replaced between the metadata check and `open`. Unix compares device and
+  inode; **on Windows only the length and not-a-link are compared, so a same-size regular file substituted during
+  snapshot creation is not detected.** Impact: another regular file's contents may be stored encrypted in the snapshot.
+
+No unsafe path handling is known to be unresolved in restore: paths are validated before use (relative only, no `..`,
+no drive prefixes or backslashes, nothing inside `.git`, Windows reserved device names including superscript-digit
+variants), and each component is opened relative to the handle.
 
 ## Dependency review
-`cargo audit` (cargo-audit 0.23.0, RustSec advisory database with 1,597 advisories, run on 2026-12-04) scanned all
-179 crates in `Cargo.lock`:
+`cargo audit` (cargo-audit 0.23.0, RustSec advisory database with 1,597 advisories) scanned all 190 crates in
+`Cargo.lock` after the capability work was added:
 
 - **Vulnerabilities: none found.**
 - **Unmaintained: `basic-toml` 0.1.10 (RUSTSEC-2026-0374).** It is pulled in only by `age`'s localization
   proc-macro crates (`i18n-embed-fl`, `i18n-embed-impl` via `i18n-config`), so it runs at build time and is not part of
-  the shipped program. No fixed upgrade exists; it can only be removed by a change in `age`. Accepted and tracked.
-- **Yanked: `pin-project-lite` 0.2.18** was updated to 0.2.19 in the lockfile.
+  the shipped program (a search of all four release binaries found no trace of it). No fixed upgrade exists; it can only
+  be removed by a change in `age`. Accepted and tracked.
+- **Yanked: `pin-project-lite`** was updated to 0.2.19 in the lockfile.
 
-Limits of this review: `cargo audit` only knows published advisories, it does not review code, and no license check
-was run. The `age` crate is pre-1.0 and un-audited as used here (see above). The dependency tree is about 155 unique
-crates, mostly through `age`; reducing it would mean replacing `age` and writing more of the file format ourselves.
-Run `cargo audit` again before each release.
+**`cap-std` 4.0.3** (with `cap-primitives` 4.0.3), added to confine restore writes: released 2026-08-20, upstream
+`bytecodealliance/cap-std` active and not archived, licence `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`,
+supports Linux, macOS and Windows. Two advisories exist for `cap-primitives`: RUSTSEC-2024-0445 (patched in 3.4.1) and
+RUSTSEC-2026-0482 (patched in 3.4.6 and 4.0.3). `Cargo.toml` requires `>= 4.0.3`. It adds 11 unique crates on Windows and
+macOS and 13 on Linux (which also gains `rustix`); all new licences are MIT and/or Apache-2.0. The Windows release binary
+grew by about 40 KB (+1.8%).
+
+Limits of this review: `cargo audit` only knows published advisories, it does not review code, and no licence-policy
+tool was run. The `age` crate is pre-1.0 and un-audited as used here (see above). The tree is about 166 to 171 unique
+crates depending on the platform, mostly through `age`. Run `cargo audit` again before each release.
 
 ## Known limitations
 - Classification is heuristic and can miss sensitive files or flag harmless ones.
@@ -124,10 +166,10 @@ Run `cargo audit` again before each release.
 - No sender authentication; no recovery of a lost passphrase; the vault is local.
 
 ## Reporting a vulnerability
-Please do not open a public issue for security problems. Use GitHub's private vulnerability reporting
-("Security" tab → "Report a vulnerability") on the project repository
-(<https://github.com/artace23/treevault>). Private reporting must be enabled in the repository settings by the
-maintainer; no separate contact address has been established.
+Please do not open a public issue for security problems. Use GitHub's **private vulnerability reporting**, which is
+enabled for this repository: open <https://github.com/artace23/treevault/security>, choose "Report a vulnerability",
+and describe the problem. No separate e-mail address has been established. This is an experimental alpha maintained by
+individuals; there is no guaranteed response time.
 
 ## Planned (not implemented)
 Safe cleanup (v0.4.0) and developer integrations (v0.5.0). Authenticated (signed) snapshots are not planned yet and
