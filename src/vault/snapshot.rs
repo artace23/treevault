@@ -296,7 +296,8 @@ fn store_file(
     if meta.len() > max {
         return Err(skip("larger than --max-file-size".into()));
     }
-    let file = File::open(&c.abs).map_err(|e| skip(format!("cannot open: {e}")))?;
+    let file = crate::safeopen::open_regular_file(&c.abs)
+        .map_err(|e| skip(format!("cannot open: {e}")))?;
     let opened = file
         .metadata()
         .map_err(|e| skip(format!("cannot read metadata: {e}")))?;

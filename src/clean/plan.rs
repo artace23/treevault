@@ -17,7 +17,7 @@
 //! `plan_id` is a SHA-256 over everything a later step would rely on.
 
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
@@ -295,7 +295,8 @@ fn fingerprint(abs: &Path, max: u64) -> Result<(FileIdentity, String), (Reason, 
             "changed since the scan: no longer a regular file".to_string(),
         ));
     }
-    let file = File::open(abs).map_err(|e| (Reason::Unreadable, format!("cannot open: {e}")))?;
+    let file = crate::safeopen::open_regular_file(abs)
+        .map_err(|e| (Reason::Unreadable, format!("cannot open: {e}")))?;
     let before = identity::of_open_file(&file)
         .map_err(|e| (Reason::Unreadable, format!("cannot read metadata: {e}")))?;
     let by_path = identity::of_metadata(&lst);

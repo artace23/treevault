@@ -15,6 +15,7 @@ pub mod git;
 pub mod model;
 pub mod output;
 pub mod pathutil;
+pub mod safeopen;
 pub mod scan;
 pub mod timeutil;
 pub mod vault;
