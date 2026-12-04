@@ -151,7 +151,7 @@ fn restores_deleted_files_byte_for_byte_and_is_idempotent() {
 }
 
 #[test]
-fn existing_different_files_are_never_overwritten_by_default() {
+fn existing_files_are_never_replaced_and_there_is_no_overwrite_option() {
     let (fx, orig) = seeded();
     snap(&fx, &[]);
     fs::write(fx.repo.join(".env"), "API_KEY=CHANGED-LATER\n").unwrap();
@@ -163,30 +163,53 @@ fn existing_different_files_are_never_overwritten_by_default() {
     assert_eq!(status_of(&v, ".env"), "conflict");
     assert_eq!(status_of(&v, "new.rs"), "restored");
     assert_eq!(v["conflicts"], 1);
+    assert!(v.get("overwrite").is_none() && v.get("overwritten").is_none());
     assert_eq!(
         fs::read(fx.repo.join(".env")).unwrap(),
         b"API_KEY=CHANGED-LATER\n"
     );
 
-    // Human output explains what to do.
+    // Human output explains what happened and how to compare.
     let human = fx.tv_unlocked(&fx.repo, &["restore", "latest"]);
     let text = String::from_utf8_lossy(&human.stdout);
-    assert!(
-        text.contains("CONFLICT") && text.contains("--overwrite") && text.contains("NOT touched")
-    );
+    assert!(text.contains("CONFLICT") && text.contains("NOT touched") && text.contains("--to"));
+    assert!(!text.contains("--overwrite"));
 
-    // Explicit --overwrite replaces it; the preview said so first.
-    let preview = json(&run_restore(&fx, &fx.repo, &["--dry-run", "--overwrite"]));
-    assert_eq!(status_of(&preview, ".env"), "would_overwrite");
+    // The flag does not exist: usage error, and nothing is touched.
+    for flag in ["--overwrite", "--force"] {
+        let o = run_restore(&fx, &fx.repo, &[flag]);
+        assert_eq!(o.status.code(), Some(2), "{flag}");
+        assert!(o.stdout.is_empty(), "{flag}");
+    }
+    let help = fx.tv(&fx.repo, &["restore", "--help"]);
+    assert!(!String::from_utf8_lossy(&help.stdout).contains("overwrite"));
     assert_eq!(
         fs::read(fx.repo.join(".env")).unwrap(),
         b"API_KEY=CHANGED-LATER\n"
     );
-    let o = run_restore(&fx, &fx.repo, &["--overwrite"]);
+
+    // To recover the original next to the conflicting file, restore elsewhere.
+    let copy = fx.tmp.path().join("compare");
+    let o = run_restore(&fx, &fx.repo, &["--to", copy.to_str().unwrap()]);
     assert!(o.status.success(), "{}", err(&o));
-    assert_eq!(status_of(&json(&o), ".env"), "overwritten");
-    assert_contents(&fx.repo, &orig);
+    assert_eq!(fs::read(copy.join(".env")).unwrap(), orig[".env"]);
     no_temp_files(&fx.repo);
+}
+
+#[test]
+fn a_file_created_while_restoring_is_not_clobbered() {
+    // Place() uses a no-clobber link/create_new, so an existing destination always
+    // wins. Exercise the same primitive the engine uses.
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("exists.txt");
+    let staged = tmp.path().join("staged.tmp");
+    fs::write(&dest, "user data").unwrap();
+    fs::write(&staged, "restored data").unwrap();
+    assert_eq!(
+        fs::hard_link(&staged, &dest).unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(&dest).unwrap(), b"user data");
 }
 
 #[test]
@@ -346,7 +369,7 @@ fn directories_at_the_destination_are_never_replaced() {
     fs::create_dir(fx.repo.join(".env")).unwrap();
     fs::write(fx.repo.join(".env/keep.txt"), "keep").unwrap();
 
-    let o = run_restore(&fx, &fx.repo, &["--overwrite"]);
+    let o = run_restore(&fx, &fx.repo, &[]);
     assert_eq!(o.status.code(), Some(3));
     assert_eq!(status_of(&json(&o), ".env"), "blocked");
     assert_eq!(fs::read(fx.repo.join(".env/keep.txt")).unwrap(), b"keep");
@@ -363,7 +386,7 @@ fn a_linked_parent_directory_is_never_followed() {
         eprintln!("skipping: cannot create a symlink/junction here");
         return;
     }
-    let o = run_restore(&fx, &fx.repo, &["--overwrite"]);
+    let o = run_restore(&fx, &fx.repo, &[]);
     assert_eq!(o.status.code(), Some(3));
     let v = json(&o);
     assert_eq!(status_of(&v, "docs/plans/p.md"), "blocked");

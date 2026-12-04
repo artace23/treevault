@@ -229,8 +229,11 @@ pub struct CreateReport {
     pub created: String,
     /// True only if every selected item was stored and the scan was complete.
     pub complete: bool,
-    /// Always true for a returned report: objects were re-read and hash-checked.
-    pub verified: bool,
+    /// Always true for a returned report: written objects were re-read and their
+    /// SHA-256 matched the index. This is an integrity check only.
+    pub integrity_checked: bool,
+    /// Always false: snapshots are not signed, so nothing proves who created them.
+    pub sender_authenticated: bool,
     pub files_stored: usize,
     pub plaintext_bytes: u64,
     pub stored_bytes: u64,
@@ -557,7 +560,8 @@ fn build(
         vault: String::new(),
         created,
         complete,
-        verified: true,
+        integrity_checked: true,
+        sender_authenticated: false,
         files_stored: entries.len(),
         plaintext_bytes: entries.iter().map(|e| e.size).sum(),
         stored_bytes,

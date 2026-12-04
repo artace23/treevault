@@ -10,8 +10,10 @@ use crate::context::DEFAULT_TIMEOUT_SECS;
 /// keys, untracked source, agent plans) you could permanently lose when deleting
 /// a worktree or cleaning a repository.
 ///
-/// v0.1.0 is a read-only scanner: it never modifies, moves or deletes files,
-/// never reads file contents, and does not yet back up or restore anything.
+/// EXPERIMENTAL ALPHA. `scan` and `worktrees` are read-only and never read file contents.
+/// `snapshot create` copies selected files, encrypted, into a local vault; `restore` puts
+/// them back and never replaces an existing file. TreeVault never deletes your files.
+/// The vault is on this disk: it protects against cleanup, not disk failure.
 #[derive(Debug, Parser)]
 #[command(
     name = "treevault",
@@ -68,7 +70,7 @@ Exit codes: 0 complete scan, 1 error, 2 usage error, 3 incomplete scan
         #[command(subcommand)]
         command: SnapshotCommand,
     },
-    /// Restore files from a snapshot (never overwrites unless you say so)
+    /// Restore files from a snapshot (never replaces an existing file)
     #[command(long_about = "\
 Restore files from a snapshot.
 
@@ -76,10 +78,10 @@ By default files go back into the matching worktrees of the repository you are i
 worktree that was deleted must be recreated first, e.g. with `git worktree add`), or into
 the directory given with --to.
 
-Nothing is overwritten by default: a different existing file is reported as a conflict and
-left untouched; identical files are skipped. --overwrite replaces differing regular files
-(directories, symlinks and special files are never replaced). Use --dry-run first: it
-verifies the snapshot and shows exactly what would happen, writing nothing.
+Existing files are never replaced: a different existing file is reported as a conflict and
+left untouched; identical files are skipped. To compare a conflicting file, restore into a
+separate directory with --to. Use --dry-run first: it verifies the snapshot and shows
+exactly what would happen, writing nothing.
 
 Every file is decrypted to a temporary file, its SHA-256 is checked against the snapshot, and
 only then is it placed. Snapshot paths are validated: absolute paths, `..`, and anything
@@ -101,9 +103,6 @@ Exit codes: 0 everything restored or already identical, 1 error, 3 some files we
         /// Restore into this directory instead of the repository's worktrees (created if needed)
         #[arg(long, value_name = "DIR")]
         to: Option<PathBuf>,
-        /// Replace existing regular files that differ from the snapshot
-        #[arg(long)]
-        overwrite: bool,
         /// Verify and show what would be restored; write nothing
         #[arg(long)]
         dry_run: bool,

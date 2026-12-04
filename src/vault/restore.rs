@@ -11,9 +11,8 @@
 //!   attacker-chosen commands later).
 //! - Each parent directory must be a real directory (never a symlink or junction), and
 //!   the final parent must canonicalize inside the destination root.
-//! - Nothing is overwritten unless `--overwrite` is given, and even then only a
-//!   regular file that differs from the snapshot; directories, symlinks and other
-//!   special files are never replaced.
+//! - Existing files are NEVER replaced. An identical file is skipped; a different one is a
+//!   conflict and is left untouched. There is deliberately no overwrite option.
 //! - Data is decrypted into a temporary file next to the destination, its length and
 //!   SHA-256 are checked against the manifest, and only then is it placed. Unverified
 //!   data never appears at a final path.
@@ -72,7 +71,10 @@ pub fn safe_components(rel: &str) -> Result<Vec<&str>, String> {
             "." | ".." => return Err("`.` or `..` component".into()),
             _ => {}
         }
-        let norm = c.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+        // Some filesystems (legacy HFS+) ignore invisible characters when matching names, so
+        // `.gi<U+200C>t` can resolve to `.git`. Compare with those characters removed.
+        let visible: String = c.chars().filter(|ch| !is_ignorable(*ch)).collect();
+        let norm = visible.trim_end_matches(['.', ' ']).to_ascii_lowercase();
         if norm == ".git" || norm == "git~1" {
             return Err("points into a .git directory".into());
         }
@@ -94,6 +96,14 @@ pub fn safe_components(rel: &str) -> Result<Vec<&str>, String> {
     Ok(comps)
 }
 
+/// Zero-width and bidirectional formatting characters that some filesystems ignore in names.
+fn is_ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{00AD}'
+    )
+}
+
 fn blob_name_ok(blob: &str) -> bool {
     valid_object_name(&format!("blobs/{blob}"))
 }
@@ -104,12 +114,10 @@ fn blob_name_ok(blob: &str) -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Restored,
-    Overwritten,
     /// The file already exists with exactly the snapshot's content; nothing to do.
     Identical,
     WouldRestore,
-    WouldOverwrite,
-    /// A different file exists and `--overwrite` was not given; left untouched.
+    /// A different file exists; it is never replaced and was left untouched.
     Conflict,
     /// The destination is unsafe or unavailable; nothing was written.
     Blocked,
@@ -125,11 +133,7 @@ impl Status {
     fn is_ok(self) -> bool {
         matches!(
             self,
-            Status::Restored
-                | Status::Overwritten
-                | Status::Identical
-                | Status::WouldRestore
-                | Status::WouldOverwrite
+            Status::Restored | Status::Identical | Status::WouldRestore
         )
     }
 }
@@ -147,7 +151,6 @@ pub struct FileOutcome {
 pub struct RestoreReport {
     pub snapshot: String,
     pub dry_run: bool,
-    pub overwrite: bool,
     /// `in place` (the repository's worktrees) or the `--to` directory.
     pub destination: String,
     pub snapshot_complete: bool,
@@ -155,7 +158,6 @@ pub struct RestoreReport {
     /// True only if every selected file was restored or already identical.
     pub ok: bool,
     pub restored: usize,
-    pub overwritten: usize,
     pub identical: usize,
     pub conflicts: usize,
     pub blocked: usize,
@@ -171,7 +173,6 @@ impl RestoreReport {
             files.iter().filter(|f| s.contains(&f.status)).count()
         };
         self.restored = count(&self.files, &[Status::Restored, Status::WouldRestore]);
-        self.overwritten = count(&self.files, &[Status::Overwritten, Status::WouldOverwrite]);
         self.identical = count(&self.files, &[Status::Identical]);
         self.conflicts = count(&self.files, &[Status::Conflict]);
         self.blocked = count(&self.files, &[Status::Blocked]);
@@ -190,8 +191,6 @@ pub struct RestoreOptions {
     pub worktree: Option<usize>,
     /// Restore into this directory instead of the repository's worktrees.
     pub to: Option<PathBuf>,
-    /// Replace existing regular files that differ from the snapshot.
-    pub overwrite: bool,
     /// Verify and report, but write nothing.
     pub dry_run: bool,
 }
@@ -387,11 +386,8 @@ fn temp_name() -> Result<String, Error> {
     Ok(format!(".treevault-restore-{}.tmp", crypto::hex(&rnd)))
 }
 
-/// Place verified data without clobbering (or replacing, when allowed).
-fn place(tmp: &Path, dest: &Path, replace: bool) -> io::Result<()> {
-    if replace {
-        return fs::rename(tmp, dest);
-    }
+/// Place verified data without ever clobbering an existing file.
+fn place(tmp: &Path, dest: &Path) -> io::Result<()> {
     match fs::hard_link(tmp, dest) {
         Ok(()) => fs::remove_file(tmp),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
@@ -459,7 +455,6 @@ fn restore_one(
         Err(why) => return outcome(e, Status::Blocked, why),
     };
     let dest = comps.iter().fold(base.clone(), |p, c| p.join(c));
-    let mut replace = false;
     if let Dest::File(len) = existing {
         let same = len == e.size
             && File::open(&dest)
@@ -468,15 +463,11 @@ fn restore_one(
         if same {
             return outcome(e, Status::Identical, None);
         }
-        if !cx.opts.overwrite {
-            return outcome(
-                e,
-                Status::Conflict,
-                "a different file exists; left untouched (use --overwrite to replace it)"
-                    .to_string(),
-            );
-        }
-        replace = true;
+        return outcome(
+            e,
+            Status::Conflict,
+            "a different file exists; it is never replaced and was left untouched".to_string(),
+        );
     }
 
     // Integrity: ciphertext hash against the index, then decrypt and check plaintext.
@@ -506,15 +497,7 @@ fn restore_one(
             crypto::decrypt_stream(cx.identity, r, io::sink()).map_err(|err| err.to_string())
         });
         return match result {
-            Ok(d) if verify(&d) => outcome(
-                e,
-                if replace {
-                    Status::WouldOverwrite
-                } else {
-                    Status::WouldRestore
-                },
-                None,
-            ),
+            Ok(d) if verify(&d) => outcome(e, Status::WouldRestore, None),
             Ok(_) => outcome(
                 e,
                 Status::Corrupt,
@@ -595,16 +578,8 @@ fn restore_one(
     if let Err(err) = synced {
         return cleanup(Status::Failed, format!("cannot write the file: {err}"));
     }
-    match place(&tmp, &dest, replace) {
-        Ok(()) => outcome(
-            e,
-            if replace {
-                Status::Overwritten
-            } else {
-                Status::Restored
-            },
-            None,
-        ),
+    match place(&tmp, &dest) {
+        Ok(()) => outcome(e, Status::Restored, None),
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => cleanup(
             Status::Conflict,
             "a file appeared at the destination while restoring; left untouched".to_string(),
@@ -687,13 +662,11 @@ pub fn restore(
     let mut report = RestoreReport {
         snapshot: id.to_string(),
         dry_run: opts.dry_run,
-        overwrite: opts.overwrite,
         destination,
         snapshot_complete: manifest.complete,
         interrupted: None,
         ok: false,
         restored: 0,
-        overwritten: 0,
         identical: 0,
         conflicts: 0,
         blocked: 0,
@@ -787,6 +760,21 @@ mod tests {
         ] {
             assert_eq!(safe_components(p).is_err(), cfg!(windows), "{p:?}");
         }
+    }
+
+    #[test]
+    fn invisible_characters_cannot_disguise_a_git_directory() {
+        for p in [
+            ".gi\u{200C}t/config",
+            ".g\u{200B}it/hooks/x",
+            "\u{FEFF}.git/config",
+            "sub/.git\u{200D}/x",
+            ".gi\u{00AD}t/x",
+        ] {
+            assert!(safe_components(p).is_err(), "{p:?} must be rejected");
+        }
+        // Legitimate names that use these characters (e.g. emoji sequences) are still accepted.
+        assert!(safe_components("family-\u{1F468}\u{200D}\u{1F469}.txt").is_ok());
     }
 
     #[test]

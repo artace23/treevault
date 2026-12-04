@@ -5,38 +5,61 @@ versioning follows [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
-### Added (v0.2.0 snapshot engine, in development)
-- `treevault vault init`: creates an encrypted local vault (age post-quantum hybrid key pair; the private key is
-  protected by a passphrase).
-- `treevault snapshot create [--all] [--min-importance] [--max-file-size] [--dry-run]`: encrypts selected ignored and
-  untracked files into the vault, then re-reads every written object and checks its SHA-256 before the snapshot is
-  made visible. Skipped items are listed and mark the snapshot INCOMPLETE (exit 3).
-- `treevault snapshot list` (no passphrase), `snapshot show` (passphrase), `snapshot verify [--deep] [--all]`
-  (exit 4 on integrity problems).
+## [0.3.0]: experimental public alpha (2026-12-04)
+
+> **Experimental public alpha.** Adds encrypted snapshots and a conflict-aware restore. Not independently audited;
+> it depends on the pre-1.0 `age` crate. The vault is local: it protects against destructive cleanup, not disk
+> failure. TreeVault never deletes your files and never replaces an existing file. Safe cleanup is not implemented.
+> (The v0.2.0 snapshot engine was developed alongside this release and is included in it; it was never released
+> separately.)
+
+### Added
+- **Vault and snapshots.** `treevault vault init` creates an encrypted local vault (an `age` post-quantum hybrid key
+  pair; the private key is protected by a passphrase of at least 12 characters). `snapshot create [--all]
+  [--min-importance] [--max-file-size] [--dry-run]` encrypts selected ignored and untracked files, names included,
+  into the vault; it needs no passphrase. A snapshot is created in a temporary folder, every object is re-read and
+  its SHA-256 checked, and only then is it made visible. Skipped items (nested repositories, links, oversized,
+  non-UTF-8 names, unreadable files) are listed and mark the snapshot INCOMPLETE (exit 3).
+- `snapshot list` (no passphrase), `snapshot show` (passphrase) and `snapshot verify [--deep] [--all]` (exit 4 on
+  integrity problems).
+- **Restore.** `restore <id|latest> [--file PATH]... [--worktree N] [--to DIR] [--dry-run]`.
+  - **Existing files are never replaced** and there is no overwrite option: identical files are skipped, differing
+    files are reported as conflicts and left untouched, and directories, symlinks and special files at a destination
+    are never touched. `--dry-run` verifies and previews without writing.
+  - Every file is decrypted to a temporary file and its length and SHA-256 are checked against the snapshot before it
+    is placed with a no-clobber operation. Damaged data is reported as `corrupt` and never written (exit 4).
+  - Snapshot contents are treated as untrusted: absolute paths, `..`, drive prefixes, backslashes and `.git` paths
+    (including names disguised with invisible characters) are refused; symlinked or junctioned parents are never
+    followed; in-place restore only targets worktrees of the current repository.
 - Vault location: `--vault`, `$TREEVAULT_HOME`, or a per-user data directory; refused inside any scanned worktree.
-- Passphrase from a hidden prompt, `--passphrase-file`, or `$TREEVAULT_PASSPHRASE`.
+- Passphrase from a hidden prompt, `--passphrase-file`, or `$TREEVAULT_PASSPHRASE`. It is never printed or logged and
+  is held in wiping types. The interactive prompt was tested on Windows (mismatch, short, empty, wrong, correct and
+  Ctrl+C) in a real pseudo-console.
+- JSON output states `integrity_checked` and `sender_authenticated: false`; text output says snapshots are not signed.
 - New dependencies: `age`, `sha2`, `getrandom`, `rpassword` (the unique crate count grows from 30 to about 155,
   mostly through `age`).
+- Release automation: archives for Linux x86_64, macOS arm64, macOS x86_64 and Windows x86_64, each built on a native
+  runner and smoke-tested (an encrypt, verify and restore round trip), with a combined `SHA256SUMS`. Actions are pinned
+  to commit SHAs and workflow permissions are minimal. Not published to crates.io.
 
-### Added (v0.3.0 restore engine, in development)
-- `treevault restore <id|latest> [--file PATH]... [--worktree N] [--to DIR] [--overwrite] [--dry-run]`.
-- No overwriting by default: identical files are skipped, differing files are reported as conflicts and left
-  untouched; `--overwrite` replaces differing regular files only. `--dry-run` verifies and previews without writing.
-- Every file is decrypted to a temporary file and its length and SHA-256 are checked against the snapshot before it is
-  placed (no-clobber placement by default). Damaged data is reported as `corrupt` and never written (exit 4).
-- Snapshot contents are treated as untrusted: absolute paths, `..`, drive prefixes, backslashes and `.git` paths are
-  refused; symlinked or junctioned parents are never followed; in-place restore only targets worktrees of the current
-  repository. Forged-manifest, link and corruption tests included.
-- Not restored: permissions and timestamps. Cleanup of worktrees is not implemented.
+### Changed
+- Help text and documentation describe the snapshot and restore features and the alpha status.
 
 ### Fixed
-- Release packaging: the Windows `.zip` is now built with 7-Zip so entry names use forward slashes (v0.1.0's zip
-  used backslashes, which made `unzip` on Linux/macOS print a warning; extraction still worked). The release
-  workflow now fails if any zip entry contains a backslash, and has a manual dry-run trigger that never publishes.
+- The Windows release zip uses forward-slash entry names (v0.1.0's zip used backslashes, which made `unzip` on
+  Linux/macOS print a warning; extraction still worked). The release workflow fails if any entry has a backslash.
+
+### Known limitations
+- Snapshots are not signed: nothing proves who created one, and someone with write access to the vault can add or
+  replace snapshots. `verify` detects corruption, not a malicious writer.
+- A lost passphrase cannot be recovered. The vault is on the same disk as your repositories.
+- Permissions and timestamps are not restored; Windows ACLs are inherited from the destination folder. See
+  README.md ("Windows permissions") and SECURITY.md.
+- Residual filesystem races are documented in SECURITY.md.
 
 ## [0.1.0]: read-only scanner (pre-release, 2026-12-02)
 
-> A read-only scanner. It does **not** back up, copy, encrypt or restore files yet.
+> A read-only scanner. It does **not** back up, copy, encrypt or restore files.
 
 ### Added
 - `treevault scan`, `scan --all`, `scan --json`, `worktrees` (+ `--json`), `--help`, `--version`.
@@ -52,7 +75,6 @@ versioning follows [SemVer](https://semver.org/).
   env files, large generated directories, unusual names, nested repositories, submodules).
 - GitHub Actions CI workflow (format, Clippy, tests, release build) for Windows, macOS and Linux; passing on
   `windows-latest`, `ubuntu-latest` and `macos-latest`.
-
 - Release workflow: builds binaries for Linux x86_64, macOS arm64 and Windows x86_64 from a `v*` tag and
   publishes a GitHub pre-release with a `SHA256SUMS` file. Not published to crates.io.
 

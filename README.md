@@ -4,16 +4,18 @@
 
 **Protect what Git doesn't track.**
 
-TreeVault is a Git-aware, local-first command-line tool that shows which **ignored and untracked files** you
-would permanently lose if you deleted a worktree or cleaned a repository: `.env` files, local SQLite databases,
-keys and certificates, untracked source, AI-generated plans.
+TreeVault is a Git-aware, local-first command-line tool for the files Git does not protect: **ignored and untracked
+files** such as `.env` files, local SQLite databases, keys and certificates, untracked source, and AI-generated plans.
+It can **scan** for them, **snapshot** them into an encrypted local vault, **verify** snapshots, and **restore** files
+without ever replacing one that already exists.
 
-> **Released: v0.1.0, a read-only scanner.** It tells you what is at risk; it does **not** back up, encrypt or
-> restore anything, and it never modifies your files.
+> **v0.3.0 is an experimental public alpha.** It has not been independently audited, it depends on a pre-1.0
+> encryption library, and the features are new. Do not rely on it as your only copy of anything important. Read
+> [Known limitations](#known-limitations) and [SECURITY.md](SECURITY.md) first.
 >
-> **In development on `main` (unreleased): v0.2.0 snapshot engine and v0.3.0 restore engine.** Encrypted local
-> snapshots, integrity verification and a conflict-aware restore are implemented on `main` but not yet released.
-> Cleanup of worktrees (v0.4.0) is not implemented: TreeVault never deletes anything.
+> TreeVault **never deletes your files**. Safe cleanup of worktrees (v0.4.0) is not implemented.
+> The vault lives on **your local disk**: it protects against destructive cleanup, **not against disk failure, theft,
+> or deleting the vault**.
 
 No telemetry, no accounts, no network access. MIT licensed.
 
@@ -27,8 +29,8 @@ deletes everything Git does not track, and there is no undo:
 - source files you never committed
 - plans, notes and agent files (`docs/plans/*.md`, `.claude/`)
 
-TreeVault lists those files per worktree, ranked by how likely they are to matter, so you can decide what to
-save *before* a destructive cleanup.
+TreeVault lists those files per worktree, ranked by how likely they are to matter, keeps an encrypted copy of the
+important ones, and can put them back.
 
 ## Install
 
@@ -40,15 +42,19 @@ Download from the [Releases page](https://github.com/artace23/treevault/releases
 
 | Platform | Archive |
 |---|---|
-| Linux x86_64 | `treevault-v0.1.0-x86_64-unknown-linux-gnu.tar.gz` |
-| macOS Apple Silicon (arm64) | `treevault-v0.1.0-aarch64-apple-darwin.tar.gz` |
-| Windows x86_64 | `treevault-v0.1.0-x86_64-pc-windows-msvc.zip` |
+| Linux x86_64 (glibc) | `treevault-v0.3.0-x86_64-unknown-linux-gnu.tar.gz` |
+| macOS Apple Silicon (arm64) | `treevault-v0.3.0-aarch64-apple-darwin.tar.gz` |
+| macOS Intel (x86_64) | `treevault-v0.3.0-x86_64-apple-darwin.tar.gz` |
+| Windows x86_64 | `treevault-v0.3.0-x86_64-pc-windows-msvc.zip` |
 
-There is no Intel-Mac or Linux-arm64 build. Use Option 2 for those. The binaries are **not code-signed**:
-macOS Gatekeeper or Windows SmartScreen may warn on first run.
+Each archive contains the executable, the MIT license, the README, the CHANGELOG and SECURITY.md. There is no
+Linux-arm64 or musl build; use Option 2 for those. Every listed binary is built on a native runner and passes a
+smoke test (an encrypt, verify and restore round trip) before it is published. The binaries are **not
+code-signed**: macOS Gatekeeper or Windows SmartScreen may warn on first run.
 
 **Verify the download** against the `SHA256SUMS` file from the same release. A matching checksum shows the file was
-not corrupted in transit; it does not prove who built it.
+not corrupted in transit; it does not prove who built it (the checksums are published alongside the files, not
+signed).
 
 ```
 # Linux
@@ -59,7 +65,7 @@ shasum -a 256 --check --ignore-missing SHA256SUMS
 
 ```
 # Windows (PowerShell): compare the output with the matching line in SHA256SUMS
-Get-FileHash .\treevault-v0.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+Get-FileHash .\treevault-v0.3.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 ```
 
 Then extract the archive and put `treevault` (`treevault.exe` on Windows) on your `PATH`. Check it with
@@ -67,17 +73,83 @@ Then extract the archive and put `treevault` (`treevault.exe` on Windows) on you
 
 ### Option 2: build from source
 
-Requires [Rust](https://rustup.rs) (stable).
+Requires [Rust](https://rustup.rs) (stable). For the strongest assurance, build from the `v0.3.0` tag.
 
 ```
 git clone https://github.com/artace23/treevault.git
 cd treevault
-cargo build --release
+git checkout v0.3.0
+cargo build --release --locked
 ```
 
 The binary is `target/release/treevault` (`treevault.exe` on Windows).
 
-## Usage
+## Quick start: back up before cleanup, restore after
+
+```
+treevault scan                            # what is at risk in this worktree?
+treevault vault init                      # once: creates the encrypted vault, asks for a passphrase
+treevault snapshot create                 # encrypt + store the important files (needs no passphrase)
+treevault snapshot verify latest --deep   # prove it decrypts to the recorded hashes (asks for the passphrase)
+
+# ... later, the worktree was deleted and recreated at the same path ...
+treevault restore latest --dry-run        # preview exactly what would happen; writes nothing
+treevault restore latest                  # put the files back; never replaces an existing file
+```
+
+### What it looks like (real output from a disposable demo repository)
+
+```
+$ treevault scan
+TreeVault v0.3.0 · read-only scan (current worktree)
+worktree shop-feature [current]
+  branch feature @ ba3ec4b
+
+  Untracked & ignored files (4) — not in Git history
+    HIGH    .env  secrets · ignored · 33 B
+    HIGH    dev.sqlite3  database · ignored · 2.0 KB
+    HIGH    docs/plans/checkout.md  agent files · untracked · 25 B
+    HIGH    src/draft.ts  source · untracked · 23 B
+
+  Generated directories — usually reproducible, but not guaranteed safe to delete
+    LOW     node_modules/  generated · ignored
+
+Summary 4 high · 0 medium · 1 low · 0 tracked change(s) · 1 worktree(s)
+
+$ treevault snapshot create
+TreeVault v0.3.0 · snapshot created
+snapshot   20261202T102528Z-16d5158e
+
+  Stored 4 file(s) from 1 worktree(s): 2.1 KB → 12.4 KB encrypted
+  Integrity check passed: every written object was re-read and its SHA-256 matched the index.
+
+SNAPSHOT COMPLETE
+
+$ treevault restore latest --dry-run
+TreeVault v0.3.0 · restore preview (integrity-checked; nothing written)
+destination in place
+
+  would restore    .env
+  would restore    dev.sqlite3
+  would restore    docs/plans/checkout.md
+  would restore    src/draft.ts
+
+Summary 4 would restore · 0 identical · 0 conflict(s) · 0 blocked · 0 corrupt · 0 failed
+
+$ treevault restore latest
+  restored         .env
+  restored         dev.sqlite3
+  restored         docs/plans/checkout.md
+  restored         src/draft.ts
+
+Summary 4 restored · 0 identical · 0 conflict(s) · 0 blocked · 0 corrupt · 0 failed
+RESTORE COMPLETE
+```
+
+(Paths shortened and some lines trimmed.) Colors are used only on an interactive terminal and are disabled by
+`NO_COLOR` or `TERM=dumb`. A one-line progress indicator is shown on stderr only when stderr is a terminal.
+
+## Commands
 
 ```
 treevault scan                  # current worktree
@@ -86,53 +158,41 @@ treevault scan --json           # JSON only on stdout (for scripts)
 treevault scan --timeout 300    # allow up to 300 s (default 120; 0 = no limit)
 treevault scan --allow-broad-root   # scan a home directory / filesystem root anyway
 treevault worktrees [--json]    # list worktrees
+
+treevault vault init
+treevault snapshot create [--all] [--min-importance high|medium|low] [--max-file-size MIB] [--dry-run]
+treevault snapshot list
+treevault snapshot show <id|latest>
+treevault snapshot verify <id|latest> [--deep]    # or --all
+treevault restore <id|latest> [--file PATH]... [--worktree N] [--to DIR] [--dry-run]
+
 treevault --help | --version
 ```
 
-### Snapshots and restore (unreleased, on `main`)
+All commands accept `--json` (JSON and nothing else on stdout) and the vault commands accept `--vault <DIR>`.
 
-```
-treevault vault init                      # once: create the encrypted vault (asks for a passphrase)
-treevault snapshot create --dry-run       # preview what would be stored; reads nothing, writes nothing
-treevault snapshot create                 # encrypt + store HIGH/MEDIUM files, then verify what was written
-treevault snapshot create --all           # every worktree
-treevault snapshot list                   # no passphrase needed
-treevault snapshot show latest            # decrypt and list contents (passphrase)
-treevault snapshot verify latest          # re-hash stored objects (no passphrase)
-treevault snapshot verify latest --deep   # decrypt everything and compare file hashes (passphrase)
+### Snapshots
 
-treevault restore latest --dry-run        # verify the snapshot and preview what would happen; writes nothing
-treevault restore latest                  # put files back into the repository's worktrees; never overwrites
-treevault restore latest --to ../recovered     # restore into a directory instead (works outside a repository)
-treevault restore latest --file .env --file docs/    # only some files (trailing / = a whole directory)
-treevault restore latest --overwrite      # replace differing files (preview with --dry-run first)
-```
+`vault init` generates an [age](https://age-encryption.org) key pair; snapshots are encrypted to the public key, so
+**creating a snapshot never needs the passphrase** and is safe to run right before a cleanup. The private key is stored
+encrypted with your passphrase and is needed to read snapshots back. TreeVault implements no cryptography itself; it
+uses the `age` library (a pre-1.0 release; see [SECURITY.md](SECURITY.md)).
 
-**How it works.** `vault init` generates an [age](https://age-encryption.org) key pair; snapshots are encrypted to the
-public key, so **creating a snapshot never needs the passphrase** and is safe to run right before a cleanup. The
-private key is stored encrypted with your passphrase and is needed to read snapshots back. TreeVault implements no
-cryptography itself; it uses the `age` library (see [SECURITY.md](SECURITY.md) for its beta status).
-
-**What is stored.** Files (not directories) rated at least `--min-importance` (default `medium`), streamed and encrypted
-one by one into `<vault>/snapshots/<id>/`. Generated directories (`node_modules`, `target`, ...) are never stored, and
-tracked changes are not stored (commit them with Git). Anything selected but **not** stored (nested repositories,
-symlinks, files over `--max-file-size`, non-UTF-8 names, unreadable files) is listed, and the snapshot is marked
-**INCOMPLETE** (exit code 3).
-
-**Vault location.** `--vault <DIR>`, else `$TREEVAULT_HOME`, else a per-user data directory (Windows
-`%LOCALAPPDATA%\TreeVault`, macOS `~/Library/Application Support/TreeVault`, Linux `~/.local/share/treevault`). The
-vault must be outside every repository being snapshotted; TreeVault refuses otherwise.
-
-**Passphrase input.** Hidden prompt, or `--passphrase-file <FILE>`, or `$TREEVAULT_PASSPHRASE` (environment variables are
-visible to other processes of your user). Minimum 12 characters. **If you lose the passphrase, snapshots cannot be
-recovered.**
-
-**Verification.** A snapshot is reported as created only after every written object was re-read and its SHA-256 matched
-the index. `verify` detects corruption; `--deep` also proves the data decrypts to the recorded file hashes. Neither can
-detect someone with write access to the vault (see [SECURITY.md](SECURITY.md)).
-
-**What it does not protect against.** The vault lives on the same disk: snapshots protect against destructive
-cleanup, **not against disk failure, theft or deletion of the vault**. Copy the vault folder elsewhere if that matters.
+- **What is stored.** Files (not directories) rated at least `--min-importance` (default `medium`), streamed and
+  encrypted one by one into `<vault>/snapshots/<id>/`. Generated directories (`node_modules`, `target`, ...) are never
+  stored, and tracked changes are not stored (commit them with Git). Anything selected but **not** stored (nested
+  repositories, symlinks, files over `--max-file-size`, non-UTF-8 names, unreadable files) is listed, and the snapshot is
+  marked **INCOMPLETE** (exit code 3).
+- **Vault location.** `--vault <DIR>`, else `$TREEVAULT_HOME`, else a per-user data directory (Windows
+  `%LOCALAPPDATA%\TreeVault`, macOS `~/Library/Application Support/TreeVault`, Linux `~/.local/share/treevault`). The
+  vault must be outside every repository being snapshotted; TreeVault refuses otherwise.
+- **Passphrase.** Hidden prompt, or `--passphrase-file <FILE>`, or `$TREEVAULT_PASSPHRASE` (environment variables are
+  visible to other processes of your user). Minimum 12 characters. The passphrase is never printed or logged.
+  **If you lose it, snapshots cannot be recovered.**
+- **Integrity, not authenticity.** A snapshot is reported as created only after every written object was re-read and its
+  SHA-256 matched the index. `verify` detects corruption; `--deep` also proves the data decrypts to the recorded file
+  hashes. **Snapshots are not signed:** neither check proves who created a snapshot, and neither detects someone with
+  write access to the vault who adds or replaces one.
 
 ### Restore
 
@@ -142,70 +202,57 @@ cleanup, **not against disk failure, theft or deletion of the vault**. Copy the 
   worktree is never recreated for you: recreate it at the same path (`git worktree add`) and restore again. With
   `--to <DIR>` files go into `<DIR>` (created if needed), directly if the snapshot has one worktree or `--worktree N`
   is given, otherwise into `<DIR>/worktree-N/`. `--to` works outside any repository.
-- **No overwriting by default.** An identical file is skipped; a *different* file is reported as a **conflict** and
-  left untouched. `--overwrite` replaces differing regular files; directories, symlinks and special files at the
-  destination are never replaced. `--dry-run` shows the exact outcome for every file first.
+- **Existing files are never replaced.** There is no overwrite option. An identical file is skipped; a *different* file
+  is reported as a **conflict** and left untouched. To compare a conflicting file, restore into a separate directory
+  with `--to`. Directories, symlinks and special files at a destination are never touched either.
+- **Preview.** `--dry-run` verifies the snapshot and shows the exact outcome for every file, writing nothing.
 - **Integrity.** Each file is decrypted to a temporary file next to its destination, and its length and SHA-256 are
   checked against the snapshot **before** it is placed; damaged or tampered data is reported as `corrupt` and never
   written. Other files are still restored. If the index or manifest itself does not check out, nothing is restored.
 - **Path safety.** Snapshot contents are treated as untrusted: absolute paths, `..`, drive prefixes, backslashes and
   anything inside a `.git` directory are refused, parent directories that are symlinks or junctions are never
   followed, and the destination must resolve inside the target directory.
-- **Not restored:** permissions and timestamps (the snapshot does not record them). Restored files are owner-only on
-  Unix and inherit the directory's permissions on Windows. A crash can leave a `.treevault-restore-*.tmp` file next to
-  the destination; it is safe to delete.
+- **Not restored:** permissions and timestamps (the snapshot does not record them). See
+  [Windows permissions](#windows-permissions). A crash can leave a `.treevault-restore-*.tmp` file next to the
+  destination; it is safe to delete.
 
-Extra exit codes: `4` = integrity problems (`snapshot verify`/`list`, or damaged data found by `restore`).
+### Windows permissions
 
-### Example
+TreeVault does not set Windows ACLs: the vault, its files, and restored files **inherit the permissions of the folder
+they are created in**. What that means (measured on a default Windows 11 profile):
+
+- A vault in the default location (`%LOCALAPPDATA%\TreeVault`) and files restored into a worktree under your user
+  profile are accessible to **you, SYSTEM and Administrators** only. Other standard users cannot read them, but
+  administrators can.
+- Folders created **directly under a drive root** (for example `C:\dev`) inherit `BUILTIN\Users` read access and
+  `Authenticated Users` modify access from `C:\`. **A restored `.env` there is readable by every local user.** The same
+  applies to a vault you place in such a folder with `--vault`.
+- On Linux and macOS, TreeVault creates the key, manifest, blobs and restored files owner-only (`0600`).
+
+Check with `icacls`, and tighten the sensitive files or folders if needed (both commands were tested):
 
 ```
-$ treevault scan
-TreeVault v0.1.0 · read-only scan (current worktree)
-repository /home/dev/demo
-
-worktree /home/dev/demo [current, main]
-  branch main @ fa804ca
-
-  Tracked changes (1) — safe in Git only once committed
-    modified             src/app.ts
-
-  Untracked & ignored files (5) — not in Git history
-    HIGH    .env  secrets · ignored · 4 B
-    HIGH    dev.sqlite3  database · ignored · 4.0 KB
-    HIGH    docs/plans/auth.md  agent files · untracked · 7 B
-    HIGH    src/draft.ts  source · untracked · 10 B
-    MEDIUM  todo.txt  docs · untracked · 6 B
-
-  Generated directories — usually reproducible, but not guaranteed safe to delete
-    LOW     .next/  generated · ignored
-    LOW     node_modules/  generated · ignored
-
-Summary 4 high · 1 medium · 2 low · 1 tracked change(s) · 1 worktree(s)
-HIGH: secrets, keys, databases, untracked source, plans · MEDIUM: local config, docs, agent files, ignored source · LOW: everything else
-Ratings are heuristic (names and locations only); file contents are never read. Nothing was modified.
+icacls .env                                                          # inspect
+icacls .env /inheritance:r /grant:r "$env:USERNAME:F"                # a restored secret: you only
+icacls "C:\path\to\vault" /inheritance:r /grant:r "$env:USERNAME:(OI)(CI)F"   # a vault folder: you only
 ```
-
-(This is real output from a disposable demo repository; paths shortened.)
-
-Colors are used only on an interactive terminal and are disabled by `NO_COLOR` or `TERM=dumb`. A one-line
-progress indicator is shown on stderr only when stderr is a terminal.
 
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
-| 0 | Scan completed |
-| 1 | Error (not a Git repo, Git missing, broad root refused, …). Nothing is printed to stdout |
-| 2 | Invalid usage |
-| 3 | Scan **incomplete** (unreadable paths, Git warnings, size/entry limits, or `--timeout`). Partial results are still printed, with `"complete": false` in JSON |
+| 0 | Completed (scan complete, snapshot complete, everything restored or already identical, verification passed) |
+| 1 | Error (not a Git repo, Git missing, broad root refused, wrong passphrase, bad snapshot id, …). Nothing is printed to stdout |
+| 2 | Invalid usage (including unknown options) |
+| 3 | **Incomplete**: unreadable paths, Git warnings, limits or `--timeout` (scan); skipped items (snapshot); a conflict, blocked or failed file (restore). Partial results are still printed |
+| 4 | **Integrity failure**: damaged or tampered data found by `snapshot verify`/`list`, or by `restore` (which never writes such data) |
 | 130 | Cancelled with Ctrl+C. Partial results are printed and clearly marked |
 
-A scan is never reported as complete when anything was skipped.
+A scan or snapshot is never reported as complete when anything was skipped.
 
 ## Risk classification
 
-Ratings use **file names and locations only**. File contents are never read.
+Ratings use **file names and locations only**; `scan` never reads file contents.
 
 | Rating | What it covers |
 |---|---|
@@ -217,26 +264,36 @@ Generated directories are shown as a single entry and are not looked inside. The
 **TreeVault does not guarantee they are safe to delete.** The rules live in
 [`src/classify.rs`](src/classify.rs); they are heuristics and can be wrong in both directions.
 
-## Safety guarantees (v0.1.0)
+## Safety guarantees
 
-- **Read-only.** Never deletes, moves, modifies or stashes files; never writes the Git index.
-- **Only read-only Git commands** (`rev-parse`, `config` (read), `worktree list`, `status`, `ls-files`), with optional
-  locks and the fsmonitor hook disabled. No hooks or repository scripts run.
+- **Never deletes your files.** Nothing in TreeVault removes user data. It only ever creates files: vault objects and
+  restored files, the latter never replacing an existing file.
+- **Read-only scanning.** `scan` and `worktrees` never write to your repositories or the Git index and never read file
+  contents. Only read-only Git commands are run (`rev-parse`, `config` (read), `worktree list`, `status`, `ls-files`),
+  with optional locks and the fsmonitor hook disabled; no hooks or repository scripts run.
 - **Repository-configured filter commands are never run.** `git status` would execute `filter.*.clean/smudge/process`
-  commands defined in a repository's config; TreeVault disables them (so files using such filters, e.g. Git LFS,
-  may appear modified).
-- **`scan` and `worktrees` never read file contents.** Only names, sizes and locations are used. (`snapshot create` reads the
-  contents of the files it stores, streams them straight into encryption, and never prints them.)
-- **Symlinks and Windows junctions are never followed.**
+  commands defined in a repository's config; TreeVault disables them (so files using such filters, e.g. Git LFS, may
+  appear modified).
+- **Encrypted at rest.** `snapshot create` reads only the files it stores, streams them straight into `age`
+  encryption, and never prints them. File names are also encrypted.
+- **Symlinks and Windows junctions are never followed**, when scanning, snapshotting or restoring.
 - **Bounded:** Git subprocesses are time-limited and output-capped; entries per worktree are capped.
 - **Broad roots refused:** scanning a home directory or filesystem root requires `--allow-broad-root`.
-- **No silent failures:** unreadable paths, Git warnings, limits, timeouts and Ctrl+C all mark the scan incomplete.
+- **No silent failures:** unreadable paths, Git warnings, limits, timeouts and Ctrl+C all mark the result incomplete.
 - **Terminal-safe:** control characters in file names are escaped, so names cannot inject escape sequences.
 
-See [SECURITY.md](SECURITY.md) for the threat model.
+See [SECURITY.md](SECURITY.md) for the threat model and residual risks.
 
 ## Known limitations
 
+- **Experimental alpha.** Not independently audited. It uses the `age` crate, which states that releases before 1.0 are
+  betas. Treat TreeVault as an extra safety net, not your only backup.
+- **Not a backup system.** The vault is on the same disk as your repositories. Copy the vault folder elsewhere if you
+  need protection from disk failure, theft or malware.
+- **No sender authentication.** Snapshots are not signed (see above).
+- **Lost passphrase = lost snapshots.** There is no recovery mechanism.
+- **Permissions and timestamps are not restored** and Windows ACLs are inherited (see
+  [Windows permissions](#windows-permissions)).
 - Heuristics can miss sensitive files or flag harmless ones. Review the output yourself.
 - **Submodules are not scanned**, and uncommitted changes *inside* a submodule are not reported.
 - Contents of recognized generated directories are not inspected; other ignored directories are expanded up to
@@ -246,24 +303,23 @@ See [SECURITY.md](SECURITY.md) for the threat model.
   by default and `--timeout` exists.
 - TreeVault trusts the repository's own `.git` directory like any Git command does (Git's `safe.directory` check stays
   active). Do not run it on repositories you do not trust.
-- A directory could be swapped for a link between TreeVault's check and its read by someone with write access to the
-  repository; the effect is limited to listing names.
+- Residual filesystem races (documented in SECURITY.md): between a check and the following read or write, someone with
+  write access to the repository or restore destination could swap a directory for a link. Restore mitigates this
+  with a canonical containment check but cannot eliminate it.
 - File names in output may themselves be sensitive.
-- Colors/progress on legacy Windows consoles are disabled unless a VT-capable terminal is detected.
-- **Platform verification:** developed on Windows. The CI workflow (`.github/workflows/ci.yml`) runs formatting,
-  Clippy, the full test suite and a release build on `ubuntu-latest`, `macos-latest` and `windows-latest`, and all
-  three pass. That covers those runner images only; it is not a guarantee for every OS version, filesystem, shell or
-  Git version. Ctrl+C handling is covered by unit/integration tests of the cancellation path, not by an automated
-  end-to-end keypress test, and interactive terminal behavior (colors, progress line) has been checked manually
-  on Windows only.
+- **Platform verification:** CI (format, Clippy, the full test suite, and a release build) passes on `ubuntu-latest`,
+  `macos-latest` and `windows-latest`, and each release binary passes a smoke test on its own platform. That covers
+  those runner images only, not every OS version, filesystem or Git version. The interactive passphrase prompt was
+  tested manually on **Windows only**; on Linux and macOS it relies on the same `rpassword` library but has not been
+  exercised by hand.
 
 ## Roadmap
 
 | Milestone | Status |
 |---|---|
-| v0.1.0: read-only scanner (`scan`, `worktrees`, JSON) | **Implemented** |
-| v0.2.0: snapshot engine (selective backups, encrypted local vault, manifests, integrity verification) | **Implemented on `main`, unreleased** (no restore yet) |
-| v0.3.0: recovery engine (restore previews, conflict detection, no overwrite by default) | **Implemented on `main`, unreleased** |
+| v0.1.0: read-only scanner (`scan`, `worktrees`, JSON) | Released |
+| v0.2.0: snapshot engine (selective backups, encrypted local vault, manifests, integrity verification) | In v0.3.0 |
+| v0.3.0: recovery engine (restore previews, conflict detection, never replaces an existing file) | **Experimental public alpha** |
 | v0.4.0: safe cleanup (removal preview, confirmation, verified backup first) | Planned |
 | v0.5.0: developer integrations (Claude Code and other agents, optional hooks) | Planned |
 

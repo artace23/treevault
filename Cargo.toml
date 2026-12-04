@@ -1,6 +1,6 @@
 [package]
 name = "treevault"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 description = "Protect what Git doesn't track: a read-only, Git-aware scanner for ignored and untracked files at risk of loss."
 license = "MIT"

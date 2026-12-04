@@ -219,11 +219,17 @@ impl Vault {
         let mut reader = decryptor
             .decrypt(iter::once(&identity as &dyn age::Identity))
             .map_err(|e| bad(&e.to_string()))?;
-        let mut text = String::new();
+        let mut raw = String::new();
         reader
-            .read_to_string(&mut text)
+            .read_to_string(&mut raw)
             .map_err(|e| bad(&e.to_string()))?;
-        let key = text.trim().parse::<age::pq::Identity>().map_err(bad)?;
+        // The decrypted private key text is wiped from memory when this goes out of scope.
+        let text = SecretString::from(raw);
+        let key = text
+            .expose_secret()
+            .trim()
+            .parse::<age::pq::Identity>()
+            .map_err(bad)?;
         // Make sure the unlocked key really belongs to this vault.
         if key.to_public().to_string() != self.meta.recipient {
             return Err(Error::Vault(
@@ -238,17 +244,21 @@ impl Vault {
 /// Read a passphrase from a file, `TREEVAULT_PASSPHRASE`, or an interactive
 /// prompt (in that order). Never echoed, never logged.
 pub fn read_passphrase(file: Option<&Path>, confirm: bool) -> Result<SecretString, Error> {
+    // Every copy of the secret lives in a zeroizing `SecretString` from the moment it
+    // is read, including the confirmation entry and the passphrase file contents.
     if let Some(path) = file {
-        let text = fs::read_to_string(path)
-            .map_err(|e| io_err(format!("cannot read passphrase file {}", path.display()), e))?;
-        let line = text.lines().next().unwrap_or("").to_string();
-        if line.is_empty() {
+        let text =
+            SecretString::from(fs::read_to_string(path).map_err(|e| {
+                io_err(format!("cannot read passphrase file {}", path.display()), e)
+            })?);
+        let first_line = text.expose_secret().lines().next().unwrap_or("");
+        if first_line.is_empty() {
             return Err(Error::Vault(format!(
                 "passphrase file {} is empty",
                 path.display()
             )));
         }
-        return Ok(SecretString::from(line));
+        return Ok(SecretString::from(first_line.to_string()));
     }
     if let Some(v) = std::env::var("TREEVAULT_PASSPHRASE")
         .ok()
@@ -263,22 +273,22 @@ pub fn read_passphrase(file: Option<&Path>, confirm: bool) -> Result<SecretStrin
                 .into(),
         ));
     }
-    let prompt = |msg: &str| -> Result<String, Error> {
+    let prompt = |msg: &str| -> Result<SecretString, Error> {
         eprint!("{msg}");
         let _ = std::io::stderr().flush();
-        let p = rpassword::read_password()
+        let typed = rpassword::read_password()
             .map_err(|e| io_err("cannot read the passphrase".into(), e))?;
-        Ok(p)
+        Ok(SecretString::from(typed))
     };
     let first = prompt("Passphrase: ")?;
-    if first.is_empty() {
+    if first.expose_secret().is_empty() {
         return Err(Error::Vault("the passphrase must not be empty".into()));
     }
     if confirm {
         let second = prompt("Confirm passphrase: ")?;
-        if first != second {
+        if first.expose_secret() != second.expose_secret() {
             return Err(Error::Vault("the passphrases do not match".into()));
         }
     }
-    Ok(SecretString::from(first))
+    Ok(first)
 }

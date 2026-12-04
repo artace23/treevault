@@ -270,6 +270,8 @@ fn snapshot_show(
 struct VerifyOutput<'a> {
     ok: bool,
     deep: bool,
+    /// Always false: snapshots are not signed; verification proves integrity, not authorship.
+    sender_authenticated: bool,
     snapshots: &'a [VerifyReport],
 }
 
@@ -330,6 +332,7 @@ fn snapshot_verify(
     let out = VerifyOutput {
         ok,
         deep,
+        sender_authenticated: false,
         snapshots: &reports,
     };
     emit(json_mode, &out, |st| {

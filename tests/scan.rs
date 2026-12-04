@@ -15,7 +15,8 @@ fn help_and_version() {
     let fx = Fx::empty();
     let v = fx.tv(&fx.repo, &["--version"]);
     assert!(v.status.success());
-    assert!(String::from_utf8_lossy(&v.stdout).contains("treevault 0.1.0"));
+    assert!(String::from_utf8_lossy(&v.stdout)
+        .contains(&format!("treevault {}", env!("CARGO_PKG_VERSION"))));
     let h = fx.tv(&fx.repo, &["--help"]);
     let text = String::from_utf8_lossy(&h.stdout);
     assert!(h.status.success() && text.contains("scan") && text.contains("worktrees"));

@@ -214,7 +214,7 @@ pub fn render_create(r: &CreateReport, st: &Style) -> String {
     );
     line(
         &mut o,
-        "  Verified: every written object was re-read and its SHA-256 matched the index.",
+        "  Integrity check passed: every written object was re-read and its SHA-256 matched the index.",
     );
     skipped_block(&mut o, &r.skipped, st);
     issues_block(&mut o, &r.issues, st);
@@ -356,6 +356,10 @@ pub fn render_show(m: &Manifest, st: &Style) -> String {
     line(&mut o, "");
     line(
         &mut o,
+        &st.dim("This snapshot is not signed: it proves nothing about who created it."),
+    );
+    line(
+        &mut o,
         &if m.complete {
             st.bold("SNAPSHOT COMPLETE")
         } else {
@@ -407,10 +411,16 @@ pub fn render_verify(reports: &[VerifyReport], st: &Style) -> String {
             &mut o,
             &st.dim(
                 "Shallow check: stored files match their recorded SHA-256. Add --deep (needs the passphrase) \
-                 to decrypt and compare every file. Neither check detects someone with write access to the vault.",
+                 to decrypt and compare every file.",
             ),
         );
     }
+    line(
+        &mut o,
+        &st.dim(
+            "Integrity only: snapshots are not signed, so this does not prove who created them. Anyone with write access to the vault could have added or altered one.",
+        ),
+    );
     o
 }
 
@@ -420,7 +430,7 @@ pub fn render_restore(r: &RestoreReport, st: &Style) -> String {
         &mut o,
         st,
         if r.dry_run {
-            "restore preview (verified; nothing written)"
+            "restore preview (integrity-checked; nothing written)"
         } else {
             "restore"
         },
@@ -447,10 +457,8 @@ pub fn render_restore(r: &RestoreReport, st: &Style) -> String {
     for f in r.files.iter().take(ROW_LIMIT * 4) {
         let (label, color): (&str, fn(&Style, &str) -> String) = match f.status {
             Status::Restored => ("restored", Style::bold),
-            Status::Overwritten => ("overwrote", Style::yellow),
             Status::Identical => ("identical", Style::dim),
             Status::WouldRestore => ("would restore", Style::bold),
-            Status::WouldOverwrite => ("would overwrite", Style::yellow),
             Status::Conflict => ("CONFLICT", Style::red),
             Status::Blocked => ("BLOCKED", Style::red),
             Status::Corrupt => ("CORRUPT", Style::red),
@@ -483,18 +491,12 @@ pub fn render_restore(r: &RestoreReport, st: &Style) -> String {
     } else {
         "restored"
     };
-    let over = if r.dry_run {
-        "would overwrite"
-    } else {
-        "overwritten"
-    };
     line(
         &mut o,
         &format!(
-            "{} {} {verb} · {} {over} · {} identical · {} conflict(s) · {} blocked · {} corrupt · {} failed",
+            "{} {} {verb} · {} identical · {} conflict(s) · {} blocked · {} corrupt · {} failed",
             st.bold("Summary"),
             r.restored,
-            r.overwritten,
             r.identical,
             r.conflicts,
             r.blocked,
@@ -506,7 +508,7 @@ pub fn render_restore(r: &RestoreReport, st: &Style) -> String {
         line(
             &mut o,
             &st.yellow(&format!(
-                "{} existing file(s) differ from the snapshot and were NOT touched. Compare them, then re-run with --overwrite (preview with --dry-run first) to replace them.",
+                "{} existing file(s) differ from the snapshot and were NOT touched (existing files are never replaced). To compare, restore into a separate directory with --to.",
                 r.conflicts
             )),
         );
@@ -538,7 +540,7 @@ pub fn render_restore(r: &RestoreReport, st: &Style) -> String {
     }
     line(
         &mut o,
-        &st.dim("Permissions and timestamps are not restored. Every file was hash-checked against the snapshot before being placed."),
+        &st.dim("Permissions and timestamps are not restored. Every file was hash-checked against the snapshot before being placed. Snapshots are not signed: that proves the data matches the snapshot, not who made it."),
     );
     o
 }

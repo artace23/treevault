@@ -1,8 +1,8 @@
-//! TreeVault v0.1.0: a read-only, Git-aware scanner.
+//! TreeVault: a Git-aware scanner, encrypted snapshot vault and conflict-aware restore.
 //!
-//! Safety contract (see CLAUDE.md): this crate never modifies, moves or deletes
-//! user files, never reads file contents, never follows symlinks/junctions,
-//! and only runs read-only, supervised Git commands.
+//! Safety contract (see CLAUDE.md): this crate never deletes user files, never replaces an
+//! existing file, never follows symlinks/junctions, only runs read-only, supervised Git
+//! commands, and reads file contents only for files it snapshots (encrypting them at once).
 
 pub mod classify;
 pub mod cli;

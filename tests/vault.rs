@@ -67,7 +67,8 @@ fn round_trip_encrypts_and_verifies() {
     let (o, v) = fx.snapshot_create(&[]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(v["complete"], true);
-    assert_eq!(v["verified"], true);
+    assert_eq!(v["integrity_checked"], true);
+    assert_eq!(v["sender_authenticated"], false);
     assert_eq!(v["files_stored"], 4);
 
     // Nothing readable in the vault: not contents, not file names.

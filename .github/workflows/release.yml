@@ -1,14 +1,15 @@
 name: Release
 
-# Tag push (v*): builds binaries on native runners, then publishes a GitHub
-# *pre-release* with SHA-256 checksums. It never publishes to crates.io.
-# Manual run (workflow_dispatch): dry run that builds and packages only, so the
-# packaging can be inspected from the workflow artifacts. Nothing is published.
+# Tag push (v*): builds binaries on native runners, smoke-tests each one, then publishes a
+# GitHub *pre-release* with SHA-256 checksums. It never publishes to crates.io.
+# Manual run (workflow_dispatch): dry run that builds, smoke-tests and packages only;
+# nothing is published (the publish job requires a version tag).
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
+# Least privilege by default; only the publish job gets write access.
 permissions:
   contents: read
 
@@ -20,23 +21,32 @@ jobs:
   build:
     name: build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
-      fail-fast: true
+      # Let every target report; the publish job still requires all of them.
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             ext: tar.gz
-          - os: macos-latest
+          - os: macos-latest # Apple Silicon
             target: aarch64-apple-darwin
+            ext: tar.gz
+          - os: macos-15-intel # native Intel runner, so the binary is built AND run on x86_64
+            target: x86_64-apple-darwin
             ext: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             ext: zip
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Actions are pinned to full commit SHAs (tag noted in the comment).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15
+        with:
+          toolchain: stable
 
       - name: Determine version
         shell: bash
@@ -54,14 +64,13 @@ jobs:
       - name: Build (release)
         run: cargo build --locked --release
 
-      - name: Smoke-test the binary
+      - name: Smoke-test the release binary
         shell: bash
         run: |
           bin=target/release/treevault
           [ "${{ matrix.os }}" = "windows-latest" ] && bin=target/release/treevault.exe
-          out=$("$bin" --version)
-          echo "$out"
-          [ "$out" = "treevault $VERSION" ]
+          file "$bin" || true
+          bash .github/scripts/smoke.sh "$bin" "$VERSION"
 
       - name: Package
         shell: bash
@@ -70,10 +79,9 @@ jobs:
           bin=treevault
           [ "${{ matrix.os }}" = "windows-latest" ] && bin=treevault.exe
           mkdir "$name"
-          cp "target/release/$bin" LICENSE README.md CHANGELOG.md "$name/"
+          cp "target/release/$bin" LICENSE README.md CHANGELOG.md SECURITY.md "$name/"
           if [ "${{ matrix.ext }}" = "zip" ]; then
-            # 7-Zip writes forward-slash entry names. PowerShell's Compress-Archive
-            # writes backslashes, which Info-ZIP `unzip` on Linux/macOS warns about.
+            # 7-Zip writes forward-slash entry names (Compress-Archive writes backslashes).
             7z a -tzip -bso0 -bsp0 "$name.zip" "$name"
           else
             tar -czf "$name.tar.gz" "$name"
@@ -98,7 +106,7 @@ jobs:
             tar -tzf "$archive"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: treevault-${{ matrix.target }}
           path: treevault-*.${{ matrix.ext }}
@@ -114,8 +122,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           pattern: treevault-*
@@ -138,5 +148,5 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --prerelease \
-            --title "TreeVault ${GITHUB_REF_NAME} (pre-release)" \
+            --title "TreeVault ${GITHUB_REF_NAME} (experimental public alpha)" \
             --notes-file "$notes"

@@ -6,22 +6,22 @@ Platforms: Windows (initial dev env), macOS, Linux. Avoid platform-specific arch
 
 ## Philosophy
 Minimal, fast, reliable. Local and offline. No telemetry, accounts, cloud, or unnecessary AI features.
-Safety over convenience. Evaluate every dependency before adding it (current: clap, serde, serde_json; dev: tempfile).
+Safety over convenience. Evaluate every dependency before adding it (current: clap, ctrlc, serde, serde_json, age, sha2, getrandom, rpassword; dev: tempfile).
 Do not claim features are unique without evidence. Never fabricate benchmarks, stars, or adoption numbers.
 Docs must separate implemented features from planned ones.
 
 ## Current scope
 - v0.1.0 (released, tag `v0.1.0`): read-only scanner: `scan`, `scan --all`, `scan --json`, `worktrees`.
-- v0.2.0 (IN DEVELOPMENT on `main`, not released; Cargo version still 0.1.0 until release): `vault init`, `snapshot
-  create|list|show|verify` (`src/vault/`). **No restore yet** (v0.3.0).
-- v0.3.0 (IN DEVELOPMENT on `main`, not released): `restore` (`src/vault/restore.rs`).
+- v0.3.0 (EXPERIMENTAL PUBLIC ALPHA; prepared on `main`, tag only after release blockers are resolved): includes the
+  v0.2.0 snapshot engine (`vault init`, `snapshot create|list|show|verify`, `src/vault/`) and `restore`
+  (`src/vault/restore.rs`). Cargo version is 0.3.0.
 - Do NOT implement v0.4+ (safe cleanup, integrations) without being asked. TreeVault never deletes user data.
 
 Roadmap (planned, not implemented): v0.4 safe cleanup, v0.5 developer integrations.
 
 ## Mandatory safety rules (v0.1.0)
 - All repository operations are read-only. Never delete, move, modify or stash user files.
-- Only run read-only Git commands (`rev-parse`, `worktree list`, `status`, `ls-files`), always via `git::run`, which sets
+- Only run read-only Git commands (`rev-parse`, `worktree list`, `status`, `ls-files`), always via `git::run_command`, which sets
   `--no-optional-locks`, `core.fsmonitor=false`, `GIT_OPTIONAL_LOCKS=0`, and strips `GIT_DIR`-style env vars.
 - `scan`/`worktrees` never read file contents (names/locations only). Only `snapshot create` reads contents, and only of
   the files it stores: streamed, encrypted immediately, never printed, never written in plaintext anywhere.
@@ -31,7 +31,7 @@ Roadmap (planned, not implemented): v0.4 safe cleanup, v0.5 developer integratio
   `.tmp-<id>`, verified by re-reading every object, then renamed; never report success before that passes.
 - Restore treats the decrypted manifest as UNTRUSTED (snapshots have no sender authentication). Keep every layer: path
   validation (`safe_components`, no `.git`, no `..`), link-free parents, canonical containment, in-place restore only
-  into the current repository's worktrees, no overwrite without `--overwrite`, hash-check before placing. Never relax
+  into the current repository's worktrees, NO overwrite option exists (existing files are never replaced), hash-check before placing. Never relax
   one layer because another exists.
 - The vault must stay outside every scanned worktree. Skipped items must be listed and mark the snapshot INCOMPLETE.
 - Never follow symlinks or Windows junctions (`symlink_metadata` only; reparse-point attribute checked on Windows).
@@ -45,7 +45,7 @@ Roadmap (planned, not implemented): v0.4 safe cleanup, v0.5 developer integratio
 - Home directories and filesystem roots are refused unless `--allow-broad-root`. Limits live in `context.rs`.
 
 Future-release rules: no custom crypto; no plaintext secrets in manifests; prevent path traversal on restore;
-never overwrite without explicit approval; no "success" before integrity verification passes;
+never replace an existing file (there is no overwrite option); no "success" before integrity verification passes;
 local snapshots protect against cleanup, not disk failure; document encryption limits.
 
 ## Architecture (src/)
