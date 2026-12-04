@@ -43,7 +43,7 @@ use serde::Serialize;
 use crate::context::{Interrupt, ScanContext};
 use crate::error::Error;
 use crate::scan;
-use crate::vault::anchor::{Anchor, Backend};
+use crate::vault::anchor::{Anchor, AnyFile, Backend};
 use crate::vault::crypto;
 use crate::vault::snapshot::{
     read_index, show, valid_object_name, Manifest, ManifestEntry, ObjectRef,
@@ -442,27 +442,67 @@ fn temp_name() -> Result<String, Error> {
 enum Placement {
     /// Something already exists at the destination.
     Exists,
-    Other(io::Error),
+    /// Placement failed. The text says exactly what happened to any partial file.
+    Other(io::Error, String),
+}
+
+/// A failed copy left a partial file at `name`, which this run created with `create_new`.
+/// Never remove a file that may have been replaced by another process:
+/// 1. empty the file through OUR handle (touches only the object we created);
+/// 2. remove the name only if it still refers to that same object (Unix: device + inode);
+/// 3. otherwise leave it and say so. Every outcome is reported, none is ignored.
+fn discard_partial(p: &Anchor, name: &str, dst: &AnyFile) -> String {
+    let emptied = dst.set_len(0);
+    let tail = match &emptied {
+        Ok(()) => "it was emptied",
+        Err(_) => "it could NOT be emptied and may hold partial data",
+    };
+    match p.entry_is_file(name, dst) {
+        Ok(Some(true)) => match p.remove_file(name) {
+            Ok(()) => String::new(),
+            Err(e) => format!(
+                "; the incomplete file `{name}` could not be removed ({e}); {tail}; please delete it before retrying"
+            ),
+        },
+        Ok(Some(false)) => format!(
+            "; `{name}` was replaced by another process while restoring and was left untouched"
+        ),
+        Ok(None) => format!(
+            "; an incomplete file remains at `{name}` (this platform cannot prove it is still the file this run created, so it was not removed; {tail}); please delete it before retrying"
+        ),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => format!(
+            "; the incomplete file `{name}` could not be inspected ({e}) and was left in place; {tail}; please delete it before retrying"
+        ),
+    }
 }
 
 /// Fallback for filesystems without hard links: create the destination with `create_new`
 /// (atomic no-clobber) and copy the verified bytes into it.
 fn copy_no_clobber(p: &Anchor, tmp: &str, name: &str) -> Result<(), Placement> {
+    copy_no_clobber_with(p, tmp, name, |_| Ok(()))
+}
+
+/// `copy_no_clobber` with a fault-injection point after the destination is created.
+fn copy_no_clobber_with(
+    p: &Anchor,
+    tmp: &str,
+    name: &str,
+    inject: impl FnOnce(&mut AnyFile) -> io::Result<()>,
+) -> Result<(), Placement> {
     let mut dst = match p.create_new(name) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(Placement::Exists),
-        Err(e) => return Err(Placement::Other(e)),
+        Err(e) => return Err(Placement::Other(e, String::new())),
     };
-    let result = p
-        .open_read(tmp)
+    let result = inject(&mut dst)
+        .and_then(|()| p.open_read(tmp))
         .and_then(|mut src| io::copy(&mut src, &mut dst))
         .and_then(|_| dst.flush())
         .and_then(|()| dst.sync_all());
     if let Err(e) = result {
-        drop(dst);
-        // We created `name` just now with create_new, so this partial file is ours.
-        let _ = p.remove_file(name);
-        return Err(Placement::Other(e));
+        let note = discard_partial(p, name, &dst);
+        return Err(Placement::Other(e, note));
     }
     Ok(())
 }
@@ -613,8 +653,15 @@ fn restore_one(
         Ok(n) => n,
         Err(err) => return outcome(e, Status::Failed, err.to_string()),
     };
-    let cleanup = |status: Status, detail: String| {
-        let _ = p.remove_file(&tmp);
+    let cleanup = |status: Status, mut detail: String| {
+        // The staging name is random and private to this run; a failed removal is reported.
+        match p.remove_file(&tmp) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => detail.push_str(&format!(
+                "; the temporary file `{tmp}` could not be removed ({err}); please delete it"
+            )),
+        }
         outcome(e, status, detail)
     };
     let out = match p.create_new(&tmp) {
@@ -670,8 +717,11 @@ fn restore_one(
                 "a file appeared at the destination while restoring; left untouched".to_string(),
             )
         }
-        Err(Placement::Other(err)) => {
-            return cleanup(Status::Failed, format!("cannot place the file: {err}"))
+        Err(Placement::Other(err, note)) => {
+            return cleanup(
+                Status::Failed,
+                format!("cannot place the file: {err}{note}"),
+            )
         }
     }
     let leftover = p.remove_file(&tmp).err();
@@ -966,5 +1016,118 @@ mod tests {
         ] {
             assert!(!blob_name_ok(bad), "{bad}");
         }
+    }
+
+    // ---- B6: failed copy-fallback placement ----------------------------------------------
+
+    fn anchor_with_staged(dir: &Path, staged: &[u8]) -> Anchor {
+        std::fs::write(dir.join("staged.tmp"), staged).unwrap();
+        Anchor::open_root(dir, Backend::Capability, false).unwrap()
+    }
+
+    #[test]
+    fn a_successful_copy_fallback_places_the_exact_bytes() {
+        let t = tempfile::tempdir().unwrap();
+        let a = anchor_with_staged(t.path(), b"verified");
+        copy_no_clobber(&a, "staged.tmp", "out.txt")
+            .map_err(|_| ())
+            .unwrap();
+        assert_eq!(
+            std::fs::read(t.path().join("out.txt")).unwrap(),
+            b"verified"
+        );
+    }
+
+    #[test]
+    fn copy_fallback_never_replaces_an_existing_file() {
+        let t = tempfile::tempdir().unwrap();
+        let a = anchor_with_staged(t.path(), b"new");
+        std::fs::write(t.path().join("out.txt"), b"user data").unwrap();
+        assert!(matches!(
+            copy_no_clobber(&a, "staged.tmp", "out.txt"),
+            Err(Placement::Exists)
+        ));
+        assert_eq!(
+            std::fs::read(t.path().join("out.txt")).unwrap(),
+            b"user data"
+        );
+    }
+
+    #[test]
+    fn a_failed_copy_removes_the_partial_file_it_created() {
+        let t = tempfile::tempdir().unwrap();
+        let a = anchor_with_staged(t.path(), b"data");
+        // The staged source is missing: the copy fails after `out.txt` was created.
+        let err = copy_no_clobber(&a, "missing.tmp", "out.txt").unwrap_err();
+        let Placement::Other(_, note) = err else {
+            panic!("expected a failure")
+        };
+        #[cfg(unix)]
+        {
+            assert!(
+                !t.path().join("out.txt").exists(),
+                "partial file left behind"
+            );
+            assert_eq!(note, "", "a clean removal needs no warning");
+        }
+        #[cfg(not(unix))]
+        {
+            // Windows cannot prove identity on stable Rust: the file is emptied and the
+            // failure names the path instead of deleting something that may be another file.
+            assert_eq!(
+                std::fs::metadata(t.path().join("out.txt")).unwrap().len(),
+                0
+            );
+            assert!(
+                note.contains("out.txt") && note.contains("remains"),
+                "{note}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_partial_file_replaced_by_another_process_is_never_removed() {
+        let t = tempfile::tempdir().unwrap();
+        let a = anchor_with_staged(t.path(), b"data");
+        let dir = t.path().to_path_buf();
+        // After the destination is created, another process swaps in its own file.
+        let err = copy_no_clobber_with(&a, "staged.tmp", "out.txt", move |_dst| {
+            let _ = std::fs::remove_file(dir.join("out.txt"));
+            std::fs::write(dir.join("out.txt"), b"someone else's data")?;
+            Err(io::Error::other("injected failure"))
+        })
+        .unwrap_err();
+        let Placement::Other(_, note) = err else {
+            panic!("expected a failure")
+        };
+        assert_eq!(
+            std::fs::read(t.path().join("out.txt")).unwrap(),
+            b"someone else's data",
+            "a replaced file must never be removed or altered"
+        );
+        assert!(note.contains("out.txt"), "{note}");
+    }
+
+    #[test]
+    fn a_removal_failure_is_reported_with_the_path() {
+        // Mutation guard for the `let _ =` this replaced: when the name cannot be removed the
+        // message must say so. A directory in place of the file makes removal fail.
+        let t = tempfile::tempdir().unwrap();
+        let a = anchor_with_staged(t.path(), b"data");
+        let dir = t.path().to_path_buf();
+        let err = copy_no_clobber_with(&a, "staged.tmp", "out.txt", move |_dst| {
+            let _ = std::fs::remove_file(dir.join("out.txt"));
+            std::fs::create_dir(dir.join("out.txt"))?;
+            Err(io::Error::other("injected failure"))
+        })
+        .unwrap_err();
+        let Placement::Other(_, note) = err else {
+            panic!("expected a failure")
+        };
+        assert!(note.contains("out.txt"), "{note}");
+        assert!(
+            t.path().join("out.txt").is_dir(),
+            "the replacement was touched"
+        );
     }
 }

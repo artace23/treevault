@@ -94,6 +94,16 @@ impl AnyFile {
             AnyFile::Std(f) => f.sync_all(),
         }
     }
+
+    /// Truncate THIS open file object (never a path), so partial content is not left behind
+    /// even if the name can no longer be removed.
+    pub(crate) fn set_len(&self, len: u64) -> io::Result<()> {
+        match self {
+            AnyFile::Cap(f) => f.set_len(len),
+            #[cfg(test)]
+            AnyFile::Std(f) => f.set_len(len),
+        }
+    }
 }
 
 /// Reject anything that is not exactly one plain path component.
@@ -236,6 +246,48 @@ impl Anchor {
             Anchor::Cap(d) => d.hard_link(from, d, to),
             #[cfg(test)]
             Anchor::Path(p) => std::fs::hard_link(p.join(from), p.join(to)),
+        }
+    }
+
+    /// Does the entry `name` still refer to the very file object `file` is open on?
+    /// `Ok(None)` means this platform cannot tell (Windows without a stable file-ID API): the
+    /// caller must then assume it MAY have been replaced and must not remove it.
+    pub(crate) fn entry_is_file(&self, name: &str, file: &AnyFile) -> io::Result<Option<bool>> {
+        single_component(name)?;
+        #[cfg(unix)]
+        {
+            let (dev, ino) = match file {
+                AnyFile::Cap(f) => {
+                    use cap_std::fs::MetadataExt;
+                    let m = f.metadata()?;
+                    (m.dev(), m.ino())
+                }
+                #[cfg(test)]
+                AnyFile::Std(f) => {
+                    use std::os::unix::fs::MetadataExt;
+                    let m = f.metadata()?;
+                    (m.dev(), m.ino())
+                }
+            };
+            let (edev, eino) = match self {
+                Anchor::Cap(d) => {
+                    use cap_std::fs::MetadataExt;
+                    let m = d.symlink_metadata(name)?;
+                    (m.dev(), m.ino())
+                }
+                #[cfg(test)]
+                Anchor::Path(p) => {
+                    use std::os::unix::fs::MetadataExt;
+                    let m = std::fs::symlink_metadata(p.join(name))?;
+                    (m.dev(), m.ino())
+                }
+            };
+            Ok(Some(dev == edev && ino == eino))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = file;
+            Ok(None)
         }
     }
 
