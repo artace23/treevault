@@ -290,6 +290,14 @@ fn parent_directory_substitution_is_contained_and_detected_when_bypassed() {
             "capability / {rel}: swap applied = {applied}; status = {:?}",
             report.files[0].status
         );
+        // On Unix a directory that is held open can be renamed and replaced by a link, so the
+        // attack MUST have been applied: otherwise "nothing escaped" would prove nothing. (On
+        // Windows the OS refuses to rename an open directory, which is protection in itself.)
+        #[cfg(unix)]
+        assert!(
+            applied,
+            "the swap was not applied on Unix, so containment is unproven ({rel})"
+        );
         assert!(
             files_under(&fx.outside).is_empty(),
             "capability backend wrote outside the destination: {:?}",
@@ -391,6 +399,11 @@ fn concurrent_directory_renames_never_write_outside_the_destination() {
     });
     let _ = run(&fx, Backend::Capability, &attack, &quiet_ctx(), false);
     eprintln!("capability / root rename: applied = {}", applied.get());
+    #[cfg(unix)]
+    assert!(
+        applied.get(),
+        "the root rename was not applied on Unix, so the assertions below prove nothing"
+    );
     assert!(files_under(&fx.outside).is_empty());
     if applied.get() {
         assert!(
