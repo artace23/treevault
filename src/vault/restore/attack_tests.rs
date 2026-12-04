@@ -9,7 +9,6 @@
 use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use age::secrecy::SecretString;
 
@@ -187,7 +186,7 @@ fn run(
 fn make_dir_link(link: &Path, target: &Path) -> bool {
     #[cfg(windows)]
     {
-        Command::new("cmd")
+        std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(link)
             .arg(target)
